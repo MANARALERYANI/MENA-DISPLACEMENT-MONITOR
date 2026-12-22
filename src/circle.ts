@@ -122,15 +122,28 @@ export function circleSVG(m: CircleModel, o: {
     share += l.v;
     const [s0, s1] = start.get(l)!, e = end.get(l)!, sm = (s0 + s1) / 2;
     const px = e.w * R;
-    const headW = Math.min(R * 0.17, Math.max(px * 0.94, compact ? 6 : 8)), headL = Math.min(R * 0.2, Math.max(compact ? 13 : 19, headW * 1.25));
+    const headW = (l.from === l.to ? 0.72 : 1) * Math.min(R * 0.17, Math.max(px * 0.94, compact ? 6 : 8)), headL = Math.min(R * 0.2, Math.max(compact ? 13 : 19, headW * 1.25));
     const bodyW = Math.max(1.3, Math.min(l.v * k * R * 0.5, headW * 0.46));
     const rTip = R - 5, rBase = rTip - headL, rNeck = rBase + headL * 0.2;
-    const hw = headW / 2 / rBase, bw = bodyW / 2 / rNeck;
+    const hw = headW / 2 / rBase;
     let sep = Math.abs(sm - e.t) % TAU; if (sep > Math.PI) sep = TAU - sep;
     const kr = R * Math.max(0.1, 0.62 - 0.56 * (sep / Math.PI)), kr2 = Math.min(kr, rBase * 0.86);
-    const body = `M${P(s0, R)}A${R} ${R} 0 0 1 ${P(s1, R)}C${P(s1, kr)} ${P(e.t - bw, kr2)} ${P(e.t - bw, rNeck)}L${P(e.t + bw, rNeck)}C${P(e.t + bw, kr2)} ${P(s0, kr)} ${P(s0, R)}Z`;
-    const head = `M${P(e.t, rTip)}L${P(e.t + hw, rBase)}L${P(e.t, rNeck)}L${P(e.t - hw, rBase)}Z`;
-    return `<g class="cl${l.from.g === l.to.g ? ' in' : ''}" data-l="${esc(l.id)}" data-a="${esc(l.from.id)}" data-b="${esc(l.to.id)}" fill="${css(l.from.g)}"><path class="cl-b" d="${body}"/><path class="cl-h" d="${head}"/></g>`;
+    // One outline for shaft and head, so the arrow is a single even colour. The shaft follows a
+    // centre line and tapers evenly to either side of it, so tight curves never pinch.
+    const C0 = pt(sm, R), C1 = pt(sm, kr), C2 = pt(e.t, kr2), C3 = pt(e.t, rNeck), half0 = (l.v * k * R) / 2, half1 = bodyW / 2;
+    const L: string[] = [], Rt: string[] = [], N = 32;
+    for (let i = 1; i <= N; i++) {
+      const u = i / N, q = 1 - u;
+      const at1 = (a: number) => q * q * q * C0[a] + 3 * q * q * u * C1[a] + 3 * q * u * u * C2[a] + u * u * u * C3[a];
+      const d1 = (a: number) => q * q * (C1[a] - C0[a]) + 2 * q * u * (C2[a] - C1[a]) + u * u * (C3[a] - C2[a]);
+      const x = at1(0), y = at1(1), dx = d1(0), dy = d1(1), len = Math.hypot(dx, dy) || 1, hh = half1 + (half0 - half1) * Math.pow(q, 1.8);
+      const nx = (dy / len) * hh, ny = (-dx / len) * hh;
+      L.push(`${(x - nx).toFixed(1)} ${(y - ny).toFixed(1)}`); Rt.push(`${(x + nx).toFixed(1)} ${(y + ny).toFixed(1)}`);
+    }
+    // Leaving the ring inwards, the left-hand side is the clockwise end (s1); arriving, the
+    // left-hand side is the anticlockwise barb.
+    const d = `M${P(s0, R)}A${R} ${R} 0 0 1 ${P(s1, R)}L${Rt.join('L')}L${P(e.t - hw, rBase)}L${P(e.t, rTip)}L${P(e.t + hw, rBase)}L${L.reverse().join('L')}Z`;
+    return `<g class="cl${l.from.g === l.to.g ? ' in' : ''}" data-l="${esc(l.id)}" data-a="${esc(l.from.id)}" data-b="${esc(l.to.id)}" fill="${css(l.from.g)}"><path d="${d}"/></g>`;
   }).join('');
 
   // ---- ring and names

@@ -227,10 +227,10 @@ select {
 @keyframes circ-in { from { opacity: .25; } }
 .circle-none { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--ink2); }
 .cl { cursor: pointer; transition: opacity .15s; }
-.cl-b { opacity: .5; } .cl-h { stroke: var(--ring-bg); stroke-width: .8; }
-.cl.in .cl-b { opacity: .24; } .cl.in .cl-h { opacity: .72; }
+.cl path { opacity: .68; stroke: var(--ring-bg); stroke-width: 1.4; paint-order: stroke; }
+.cl.in path { opacity: .38; }
 .circle .focus .cl { opacity: .1; }
-.circle .focus .cl.on { opacity: 1; } .circle .focus .cl.on .cl-b { opacity: .72; } .circle .focus .cl.on .cl-h { opacity: 1; }
+.circle .focus .cl.on { opacity: 1; } .circle .focus .cl.on path { opacity: .9; }
 .cn-in { opacity: .38; }
 .cn-lab { font-size: 12.5px; fill: var(--ink2); }
 .cn:hover .cn-lab { fill: var(--ink); font-weight: 700; }

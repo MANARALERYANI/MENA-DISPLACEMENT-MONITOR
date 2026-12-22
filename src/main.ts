@@ -1009,7 +1009,7 @@ function buildLegend() {
   if (showCircle()) {
     $('legend').innerHTML = `
       <div class="lg-sec"><div class="lg-t">How to read it</div>
-        <div class="lg-read"><svg width="150" height="26" aria-hidden="true"><g fill="var(--legend-arrow)"><rect width="7" height="26"/><path d="M8 1C50 2 80 9 121 11.5v3C80 17 50 24 8 25Z" opacity=".5"/><path d="M141 13 117 4l5 9-5 9Z"/><rect x="143" width="7" height="26" opacity=".35"/></g></svg></div>
+        <div class="lg-read"><svg width="150" height="26" aria-hidden="true"><g fill="var(--legend-arrow)"><rect width="7" height="26"/><path d="M8 1C50 2 80 9 121 11.5L117 4l24 9-24 9 4-7.5C80 17 50 24 8 25Z" opacity=".68"/><rect x="143" width="7" height="26" opacity=".35"/></g></svg></div>
         <div class="lg-ends lg-wide"><span>left here</span><span>arrived here</span></div></div>
       <div class="lg-sec lg-txt">Colour shows where they left.<br>Wide start = more ${C.unit}.<br>Pale = same governorate.</div>`;
     return;
