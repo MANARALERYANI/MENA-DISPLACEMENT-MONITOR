@@ -1,20 +1,18 @@
 # CLAUDE.md — context for continuing this project in Claude Code
 
 ## What this is
-A single-file, dependency-free dashboard (`index.html`) that visualizes IOM DTM
-internal-displacement data from `data/data.json`. No framework, no bundler, no build
-step — vanilla HTML/CSS/JS with hand-drawn SVG charts (deliberate: it deploys as
-static files and never depends on external tiles or CDNs that a sandbox would block).
-
-Status: **v0**. Yemen is complete (flow metric, click-to-drill to districts). The
-MENA API countries' data can be pulled but the app's "stock mode" is not built yet.
+A static dashboard of IOM DTM internal displacement in Yemen, built with Vite + TypeScript +
+deck.gl (no map tiles, no CDN, no chart library). Two datasets, switched in the header.
+`legacy/index.v0.html` is the old single-file version, kept for reference only.
 
 ## File map
-- `index.html` — the whole app. Loads `data/data.json` via `fetch`, then `init()`.
-- `data/data.json` — `{ generated, countries:{<name>:<payload>}, pending:[names] }`.
-- `scripts/refresh_dtm.py` — builds `data/data.json`. Yemen from the Excel;
-  MENA from the DTM API (`dtmapi` package). Reads the key from `../.env` /
-  `scripts/dtm_key.txt` / `DTM_API_KEY`.
+- `index.html` — page skeleton; `src/main.ts` — state, camera, layers, panels, timeline.
+- `src/arrows.ts` — arrows, loops and place names on a 2D canvas over the map.
+- `src/charts.ts` (timeline, ten-people figure, arrivals list), `src/sankey.ts`, `src/data.ts`
+  (loading, aggregation, colour tokens), `src/styles.css` (all colours at the top).
+- `data/data.json` — `{ generated, countries:{<label>:<payload>}, pending, default, shared }`.
+  `sync-data.mjs` copies it to `public/` before dev/build.
+- `scripts/refresh_dtm.py` — builds `data/data.json` from the DTM workbooks.
 
 ## Data schema (per country payload)
 Common: `country, iso, metric_type ("flow"|"stock"), unit, hh_to_people,
@@ -30,7 +28,8 @@ reasons:{label:value} }`.  (`hh` is the value in that country's `unit`.)
 - `adm2:<FeatureCollection>` — every district (props `pc`, `name`, `g` = gov pcode).
   Unmatched districts get `pc` = `"x"+shapeID`. The app builds `dgeo[gov]` from this on
   load (for govs in `dbbox`) and draws other govs' districts dashed as context.
-- `dbbox:{gov_pc:[minx,miny,maxx,maxy]}` — zoom target (and the drillable govs).
+- `dbbox:{gov_pc:[minx,miny,maxx,maxy]}` — its keys are the drillable govs (zoom is computed
+  from the districts with arrivals, see `fitGov`).
 - `people_basis:"reported"|"estimate"` — West Coast Escalation reports individuals
   (IOM: HH × 6); RDT records households only, so people are estimated.
 - When both datasets share geography, `geo`/`adm2` live once in top-level `shared`.
@@ -39,17 +38,15 @@ reasons:{label:value} }`.  (`hh` is the value in that country's `unit`.)
 of their districts, so gov and district borders always coincide. Don't simplify
 features one by one — that is what made borders misalign.
 
-## How the app renders (index.html)
-- `state = {country, period(0=cumulative|1..4=last N weeks), level('gov'|'dist'), selGov}`.
-- `aggGov(D)` sums the selected weeks → gov `dest`, gov→gov `flows`, `reasons`.
-- `aggDist(D,G)` sums selected weeks' `dflows` for gov G → district `dest`,
-  internal district `intern` flows, and external `inflow` aggregated by source gov.
-- `renderMapGov` / `renderMapDist` project GeoJSON to the 600×440 SVG (equirect +
-  latitude compression), draw choropleth + **top-10** arcs + internal bubbles.
-  District view zooms to `dbbox[G]` (expanded) and clips external-inflow arrows to
-  the frame edge (`clipEntry`), one per source governorate (top-4).
-- `renderTrend` = line + markers, selected weeks highlighted.
-- Clicking a gov with `D.dgeo[pc]` drills in; `#back` returns.
+## How the app renders (src/main.ts)
+- `state.period` = 0 (all) or last N weeks; `state.week` = one week picked on the timeline,
+  which overrides the period. Always go through `shownWeeks()`.
+- `render()` → `buildGov`/`buildDist` (arrow scene) → `mapLayers()` → `updatePanels()` →
+  `updateChrome()`.
+- Origin colours come from `mainOrigins()`: top 3 over the whole dataset, others grey. Keep
+  it independent of the period so areas are never repainted.
+- In single-week mode, scales come from `weekMax()` so weeks can be compared.
+- `?debug` exposes `window.__dm` for screenshots.
 
 ## TODО (in priority order)
 1. **Stock mode for API countries.** They are `metric_type:"stock"` (present IDPs,
@@ -70,12 +67,10 @@ features one by one — that is what made borders misalign.
    `WhoLeft` sheets not yet surfaced.
 
 ## Dev workflow
-- View: `python -m http.server 8000` in the project root → http://localhost:8000
-  (must be over HTTP; `file://` blocks the data fetch).
+- View: `npm install`, then `npm run dev` → http://localhost:5173. `npm run build` type-checks and builds.
 - Refresh data: `cd scripts && python refresh_dtm.py` (needs the key + deps in README).
-- Editing charts: everything is inline SVG string-building in `index.html`; there is
-  no chart library to learn. Colors are CSS custom properties (`--b1..--b6` blues,
-  `--accent` orange, `--conflict` red) with light/dark defined at the top.
+- Charts are hand-built SVG/HTML strings; colours are CSS custom properties with light/dark
+  values at the top of `src/styles.css`.
 
 ## Gotchas
 - geoBoundaries files are Git-LFS; fetch the **media** endpoint

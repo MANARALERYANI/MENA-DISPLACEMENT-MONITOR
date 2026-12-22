@@ -72,5 +72,6 @@ export interface AggDist {
   intern: Arc[];                       // district→district within the gov
   internBubble: Record<string, number>; // district self-loop
   inflow: Arc[];                       // external gov → this gov (aggregated)
+  inflowTo: { oPc: string; dPc: string; v: number }[];   // external gov → destination district
   total: number;
 }

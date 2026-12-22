@@ -1,8 +1,8 @@
 # MENA Displacement Monitor
 
 An interactive dashboard of internal displacement across MENA, built on **IOM DTM**
-data. Country + time-period filters, a flow map with click-to-drill (governorate →
-district), a by-area bar chart, and a weekly-trend line.
+data. A headline in plain numbers, a flow map with click-to-drill (governorate →
+district), and a timeline that plays the movement week by week.
 
 - **Yemen** is fully wired: *new weekly displacement in households* from the Rapid
   Displacement Tracking (RDT) dataset, with origin→destination down to district level.
@@ -16,7 +16,7 @@ runtime input is `data/data.json`.
 ## Project structure
 ```
 mena-displacement-monitor/
-├── index.html            The app (reads data/data.json). No build step.
+├── index.html, src/      The app (Vite + TypeScript); reads data/data.json
 ├── data/
 │   └── data.json         Current data (Yemen live; MENA added by the refresh script)
 ├── scripts/

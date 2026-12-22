@@ -1,3 +1,23 @@
+# v1.2: easier to read, week-by-week playback (2026-12-22)
+
+- **Headline panel.** People displaced in large type, then "of every 10 people": how many
+  stayed in their own governorate and how many moved to another. Main origin and main
+  destination sit below it.
+- **Timeline under the map.** Weekly columns replace the small trend chart. Click a week (or
+  use ← / →) to show only that week; ▶ plays the weeks in order. While single weeks are
+  shown, colour and width scales stay fixed to the busiest week, so weeks are comparable.
+  A last week that had not ended when the data was built is striped.
+- **Arrow colours mean something.** The three largest origins over the whole dataset have a
+  fixed colour and all others are grey, so changing the period never repaints an area. The
+  colours were checked for colour-blind separation in light and dark.
+- **Flat arrows** with a clear rim replace the glossy ones, and they draw themselves in when
+  the selection changes. The default is now Top 10. Top destinations carry name + number tags.
+- **From → to diagram** covers all movement: smaller places are grouped as "Other" instead
+  of being left out, and district arrivals now match the arrivals list.
+- Areas with no arrivals are blank instead of pale blue. District view frames the districts
+  where people arrived. The header shows the date the data was built, not the end of a week
+  that had not finished.
+
 # v1.1: visual and interaction overhaul (2026-10-03)
 
 This is a separate copy of the app. The original v1.0 folder was not touched. The data
