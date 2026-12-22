@@ -1,8 +1,8 @@
 # MENA Displacement Monitor
 
 An interactive dashboard of internal displacement across MENA, built on **IOM DTM**
-data. Country + time-period filters, a flow map with click-to-drill (governorate →
-district), a by-area bar chart, and a weekly-trend line.
+data. A headline in plain numbers, a circular plot of who went where, a flow map with
+click-to-drill (governorate → district), and a timeline that plays the movement week by week.
 
 - **Yemen** is fully wired: *new weekly displacement in households* from the Rapid
   Displacement Tracking (RDT) dataset, with origin→destination down to district level.
@@ -16,7 +16,7 @@ runtime input is `data/data.json`.
 ## Project structure
 ```
 mena-displacement-monitor/
-├── index.html            The app (reads data/data.json). No build step.
+├── index.html, src/      The app (Vite + TypeScript); reads data/data.json
 ├── data/
 │   └── data.json         Current data (Yemen live; MENA added by the refresh script)
 ├── scripts/
@@ -53,7 +53,8 @@ To refresh, download the newest workbook(s) from the DTM site and drop them in `
 2. From [dtm.iom.int/datasets](https://dtm.iom.int/datasets?f%5B0%5D=dataset_country%3A85&f%5B1%5D=dataset_published_date_1%3A2026)
    (Yemen, 2026), download the latest:
    - *"Rapid Displacement Tracking (RDT) Dataset … District Level.xlsx"*, and/or
-   - *"Displacement Caused by Escalation in the West Coast … .xlsx"*
+   - *"Displacement Caused by Escalation in the West Coast … .xlsx"* (now titled "… in Western
+     Yemen"; the file name must contain "Escalation")
    Drop the file(s) into `scripts/`. **Newest file of each kind wins** (by modified time);
    the weekly grid and 2026 window are derived from the data automatically.
 3. Build:

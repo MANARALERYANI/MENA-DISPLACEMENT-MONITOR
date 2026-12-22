@@ -7,18 +7,24 @@ import {
   loadData, aggGov, aggDist, selectedWeekIdxs, readTokens, makeScale, fmt, fmtK,
 } from './data';
 import type { RGB, Tokens } from './data';
-import { trendSVG, barsHTML } from './charts';
+import { timelineHTML, firstWeek, tenPeopleSVG, barsHTML } from './charts';
 import { sankeySVG } from './sankey';
 import { FlowOverlay, arrowWidth, legendArrowSVG } from './arrows';
+import { districtFlows, planCircle, buildCircle, circleSVG } from './circle';
+import type { CircleModel, CirclePlan } from './circle';
 import type { ArrowSpec, LoopSpec, LabelSpec, Scene, Emph } from './arrows';
 
 // ------------------------------------------------------------------ state ---
 interface State {
+  view: 'circle' | 'map';
   country: string;
   period: number;
+  week: number | null;          // one week picked on the timeline; overrides period
+  playing: boolean;
   level: 'gov' | 'dist';
   selGov: string | null;
-  topN: number;                 // arrows drawn: 10 | 20 | 0 (= all)
+  topN: number;                 // map arrows drawn: 10 | 20 | 0 (= all)
+  topC: number;                 // circle arrows drawn: 25 | 50 | 0 (= all)
   hoverKey: string | null;      // flow / loop under the pointer (map or Sankey)
   pinKey: string | null;        // flow clicked on the map — stays highlighted
   hoverArea: string | null;     // area under the pointer (map or bar list) → polygon highlight
@@ -27,14 +33,14 @@ interface State {
 }
 const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 const state: State = {
-  country: '', period: 0, level: 'gov', selGov: null, topN: 20,
+  view: 'circle', country: '', period: 0, week: null, playing: false, level: 'gov', selGov: null, topN: 10, topC: 25,
   hoverKey: null, pinKey: null, hoverArea: null, listArea: null, animate: !reducedMotion,
 };
 
 const SEP = '\u0001';
 const flowKey = (o: string, d: string) => o + SEP + d;
-// Flow → last 4 weeks (or all, if shorter). Stock → latest round, never summed across rounds.
-const defaultPeriod = (c: CountryPayload) => (c.metric_type === 'stock' ? c.weeks.length - 1 : c.weeks.length >= 4 ? 4 : 0);
+// Flow → everything recorded so far. Stock → latest round, never summed across rounds.
+const defaultPeriod = (c: CountryPayload) => (c.metric_type === 'stock' ? c.weeks.length - 1 : 0);
 const dashed = new PathStyleExtension({ dash: true });
 
 let DATA: AppData;
@@ -49,8 +55,7 @@ let homeZoom = 5;                         // zoom of the country-fit view (ancho
 let countryBox: [number, number, number, number] = [42, 12, 54, 19];   // full extent (pan limit)
 let fitBox: [number, number, number, number] = countryBox;              // mainland (framing)
 let userMoved = false;                    // has the person panned/zoomed since the last fit?
-let scene: Omit<Scene, 'emph' | 'zoomK' | 'tokens' | 'animate'> = { arrows: [], loops: [], maxV: 1, maxLoop: 1, labels: [] };
-let originColors: Record<string, RGB> = {};
+let scene: Omit<Scene, 'emph' | 'grow' | 'zoomK' | 'tokens' | 'animate'> = { arrows: [], loops: [], maxV: 1, maxLoop: 1, labels: [] };
 let names: Record<string, string> = {};   // pcode → display name (govs + districts)
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -58,18 +63,46 @@ const rgba = (c: RGB, a = 255): [number, number, number, number] => [c[0], c[1],
 const rgbCss = (c: RGB) => `rgb(${c[0]},${c[1]},${c[2]})`;
 const nameOf = (pc: string) => names[pc] || pc;
 
-// Categorical colours keyed by ORIGIN, shared by the map arrows and the Sankey ribbons.
-const ORIGIN_PALETTE: RGB[] = [
-  [226, 35, 26], [242, 106, 33], [233, 168, 0], [0, 131, 61], [28, 171, 226], [55, 78, 162],
-  [150, 26, 73], [122, 81, 149], [0, 150, 150], [106, 142, 47], [201, 79, 140], [90, 100, 110],
-  [180, 95, 6], [46, 139, 87], [70, 130, 180],
-];
-function computeOriginColors(origins: string[]) {
-  const uniq = [...new Set(origins)].sort();
-  originColors = {};
-  uniq.forEach((o, i) => { originColors[o] = ORIGIN_PALETTE[i % ORIGIN_PALETTE.length]; });
+// Arrow colour = origin. The three largest origins over the WHOLE dataset get a fixed hue and
+// everyone else is grey, so changing the period never repaints an area.
+const rankCache = new Map<string, string[]>();
+function mainOrigins(G = state.level === 'dist' ? state.selGov : null): string[] {
+  const key = state.country + ':' + (G ?? '');
+  if (!rankCache.has(key)) {
+    const sum: Record<string, number> = {};
+    for (const pw of C.perweek) {
+      if (G) { for (const f of pw.dflows ?? []) if (f.dg === G) { const o = f.og === G ? f.od : f.og; sum[o] = (sum[o] || 0) + f.hh; } }
+      else for (const f of pw.flows) sum[f.o] = (sum[f.o] || 0) + f.hh;
+    }
+    rankCache.set(key, Object.entries(sum).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([pc]) => pc));
+  }
+  return rankCache.get(key)!;
 }
-const originColor = (pc: string): RGB => originColors[pc] || tokens.accent;
+const originColor = (pc: string): RGB => tokens.origins[mainOrigins().indexOf(pc)] ?? tokens.originOther;
+
+// Weeks on screen: the one picked on the timeline, otherwise the chosen period.
+const shownWeeks = () => (state.week != null ? [state.week] : selectedWeekIdxs(C, state.period));
+
+// While single weeks are shown, colour and width scales are fixed to the busiest week, so
+// weeks can be compared with each other as they play.
+const weekMaxCache = new Map<string, { dest: number; flow: number }>();
+function weekMax() {
+  const G = state.level === 'dist' ? state.selGov : null;
+  const key = state.country + ':' + (G ?? '');
+  if (!weekMaxCache.has(key)) {
+    let dest = 1, flow = 1;
+    for (const w of C.weeks) {
+      const A = G ? aggDist(C, [w.i], G) : aggGov(C, [w.i]);
+      const arcs = 'inflow' in A ? [...A.inflow, ...A.intern] : A.flows;
+      const loops = 'inflow' in A ? A.internBubble : A.intern;
+      dest = Math.max(dest, ...Object.values(A.dest));
+      flow = Math.max(flow, ...arcs.map((f) => f.v), ...Object.values(loops));
+    }
+    weekMaxCache.set(key, { dest, flow });
+  }
+  return weekMaxCache.get(key)!;
+}
+const destMax = (dest: Record<string, number>) => (state.week != null ? weekMax().dest : Math.max(1, ...Object.values(dest)));
 
 // -------------------------------------------------------------------- boot ---
 init().catch((e) => {
@@ -95,7 +128,7 @@ async function init() {
   // Resizing re-frames the current level unless the person has moved the map themselves.
   let rz = 0;
   new ResizeObserver(() => {
-    sizeOverlay(); deck.setProps({}); drawOverlay();
+    sizeOverlay(); deck.setProps({}); drawOverlay(); drawCircle();
     clearTimeout(rz);
     rz = window.setTimeout(() => { if (!userMoved) { state.level === 'dist' && state.selGov ? fitGov(state.selGov, false) : fitCountry(false); } }, 120);
   }).observe($('map'));
@@ -107,7 +140,8 @@ async function init() {
 function selectCountry(label: string) {
   state.country = label;
   C = DATA.countries[label];
-  state.period = defaultPeriod(C);
+  stopPlay();
+  state.period = defaultPeriod(C); state.week = null;
   state.level = 'gov'; state.selGov = null;
   state.hoverKey = state.pinKey = state.hoverArea = state.listArea = null;
   names = {};
@@ -200,7 +234,7 @@ function fitView(b: [number, number, number, number], animate: boolean, pad = 40
   const legendH = ($('legendBox') as HTMLDetailsElement).open ? $('legendBox').offsetHeight : 40;
   const padding = {
     top: Math.min(60, h * 0.1) + pad * 0.4,
-    bottom: Math.min(legendH + 16, h * 0.28) + pad * 0.3,
+    bottom: Math.min(legendH + 48, h * 0.28) + pad * 0.3,
     left: Math.min(pad, w * 0.03), right: Math.min(pad + 40, w * 0.03 + (w < 600 ? 0 : 30)),
   };
   const { longitude, latitude, zoom } = vp.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding });
@@ -221,9 +255,13 @@ function fitCountry(animate = true) {
   flyTo(t, animate);
 }
 function fitGov(g: string, animate = true) {
-  const bb = C.dbbox?.[g];
-  if (!bb) return;
-  const [x0, y0, x1, y1] = bb; const dx = (x1 - x0) * 0.12, dy = (y1 - y0) * 0.12;
+  if (!C.dgeo?.[g]) return;
+  // Frame the districts where people arrived (2%+ of arrivals over the whole dataset); a
+  // governorate with none is framed whole, ignoring offshore islets.
+  const got = aggDist(C, C.weeks.map((w) => w.i), g);
+  const busy = C.dgeo[g].features.filter((f) => got.total > 0 && (got.dest[f.properties.pc] || 0) >= got.total * 0.02);
+  const bb = bboxOf(busy.length ? { features: busy } : C.dgeo[g], 0.01);
+  const [x0, y0, x1, y1] = bb; const dx = (x1 - x0) * 0.2, dy = (y1 - y0) * 0.2;
   flyTo(fitView([x0 - dx, y0 - dy, x1 + dx, y1 + dy], animate, 36), animate);
 }
 function fitCurrent() { state.level === 'dist' && state.selGov ? fitGov(state.selGov) : fitCountry(); }
@@ -245,6 +283,7 @@ function drill(pc: string) {
   state.level = 'dist'; state.selGov = pc;
   state.hoverKey = state.pinKey = state.hoverArea = state.listArea = null;
   hideTip();
+  $('rail').scrollTop = 0;                 // the headline changes with the area
   fitGov(pc);
   render();
 }
@@ -258,15 +297,19 @@ function goUp() {
 }
 
 // ---------------------------------------------------------------- render ---
+let lastSig = '', growStart = 0;        // arrows draw themselves in whenever the selection changes
 function render() {
   C = DATA.countries[state.country];
   tokens = readTokens();
-  const idxs = selectedWeekIdxs(C, state.period);
+  const idxs = shownWeeks();
+  const sig = [state.country, state.level, state.selGov, state.period, state.week, state.topN].join('|');
+  if (sig !== lastSig) { lastSig = sig; growStart = performance.now(); }
   if (state.level === 'gov') buildGov(idxs); else buildDist(idxs);
   deck.setProps({ layers: mapLayers() });
   updatePanels(new Set(idxs));
   updateChrome();
   drawOverlay();
+  drawCircle();
 }
 
 // Build the arrow / loop / label scene for the governorate view.
@@ -276,7 +319,6 @@ function buildGov(idxs: number[]) {
   const loops: LoopSpec[] = Object.entries(A.intern).map(([pc, v]) => {
     const g = C.gov[pc]; return g?.lon != null ? { key: flowKey(pc, pc), pos: [g.lon, g.lat!] as [number, number], v, color: [0, 0, 0] as RGB } : null;
   }).filter(Boolean) as LoopSpec[];
-  computeOriginColors([...flows.map((f) => f.oPc), ...loops.map((l) => l.key.split(SEP)[0])]);
   loops.forEach((l) => { l.color = originColor(l.key.split(SEP)[0]); });
 
   const maxDest = Math.max(1, ...Object.values(A.dest));
@@ -296,7 +338,7 @@ function buildGov(idxs: number[]) {
   scene = {
     arrows: flows.map((f) => toArrow(f)),
     loops, labels,
-    maxV: Math.max(maxFlow, maxLoop), maxLoop,
+    ...scaleMax(Math.max(maxFlow, maxLoop), maxLoop),
   };
 }
 
@@ -308,7 +350,6 @@ function buildDist(idxs: number[]) {
   const loops: LoopSpec[] = Object.entries(A.internBubble).map(([pc, v]) => {
     const d = C.dcent?.[pc]; return d ? { key: flowKey(pc, pc), pos: [d.lon, d.lat] as [number, number], v, color: [0, 0, 0] as RGB } : null;
   }).filter(Boolean) as LoopSpec[];
-  computeOriginColors([...inflow.map((a) => a.oPc), ...intern.map((a) => a.oPc), ...loops.map((l) => l.key.split(SEP)[0])]);
   loops.forEach((l) => { l.color = originColor(l.key.split(SEP)[0]); });
 
   const maxDest = Math.max(1, ...Object.values(A.dest));
@@ -333,9 +374,10 @@ function buildDist(idxs: number[]) {
     // district-to-district routes that are the subject of this view.
     arrows: [...inflow.map((f) => ({ ...toArrow(f), secondary: true })), ...intern.map((f) => toArrow(f))],
     loops, labels,
-    maxV: Math.max(1, ...all.map((f) => f.v), maxLoop), maxLoop,
+    ...scaleMax(Math.max(1, ...all.map((f) => f.v), maxLoop), maxLoop),
   };
 }
+const scaleMax = (maxV: number, maxLoop: number) => (state.week != null ? { maxV: weekMax().flow, maxLoop: weekMax().flow } : { maxV, maxLoop });
 const toArrow = (f: Arc): ArrowSpec => ({ key: flowKey(f.oPc, f.dPc), o: f.o, d: f.d, v: f.v, color: originColor(f.oPc) });
 
 // Which arrows to emphasise: a focused flow wins; otherwise an area hovered in the list
@@ -355,13 +397,20 @@ function areaHasFlows(pc: string) {
   return scene.arrows.some((a) => a.key.split(SEP).includes(pc)) || scene.loops.some((l) => l.key.startsWith(pc + SEP));
 }
 
+const growAt = (t: number) => {
+  if (!state.animate) return 1;
+  const u = Math.max(0, Math.min(1, (t - growStart) / 750));
+  return 1 - Math.pow(1 - u, 3);
+};
 let lastT = 0;
 function drawOverlay(t = lastT) {
-  if (!deck || !overlay || !(deck as any).isInitialized) return;   // deck asserts before its first frame
+  if (showCircle() || !deck || !overlay || !(deck as any).isInitialized) return;   // deck asserts before its first frame
   const vp = deck.getViewports()[0] as any;
   if (!vp) return;
   lastT = t;
-  overlay.draw(vp, { ...scene, emph, zoomK: zoomK(), tokens, animate: state.animate }, t);
+  // Floating boxes at the bottom of the map: place names stay clear of them.
+  overlay.avoid = [$('legendBox'), $('showBox')].map((e) => [e.offsetLeft, e.offsetTop, e.offsetLeft + e.offsetWidth, e.offsetTop + e.offsetHeight]);
+  overlay.draw(vp, { ...scene, emph, zoomK: zoomK(), tokens, animate: state.animate, grow: growAt(t) }, t);
 }
 
 let animId = 0;
@@ -381,40 +430,47 @@ function mapLayers() {
   const hl = tokens.dark ? [255, 255, 255, 46] : [255, 255, 255, 70];
   if (state.level === 'gov' && curGov) {
     const A = curGov;
-    const scale = makeScale(Math.max(1, ...Object.values(A.dest)), tokens.ramp);
+    const scale = makeScale(destMax(A.dest), tokens.ramp);
     return [
+      // soft coastline around the whole country, under the fills
+      new GeoJsonLayer({
+        id: 'gov-halo', data: C.geo as any, pickable: false, stroked: true, filled: false,
+        getLineColor: rgba(tokens.coast, tokens.dark ? 120 : 150), lineWidthUnits: 'pixels', getLineWidth: 7, lineJointRounded: true,
+        updateTriggers: { getLineColor: [tokens] },
+      }),
       new GeoJsonLayer({
         id: 'gov-choropleth', data: C.geo as any, pickable: true, stroked: true, filled: true,
         highlightedObjectIndex: featIndex(C.geo, state.hoverArea), highlightColor: hl as any,
-        getFillColor: (f: any) => rgba(scale(A.dest[f.properties.pc] || 0), 240),
+        getFillColor: (f: any) => rgba(A.dest[f.properties.pc] > 0 ? scale(A.dest[f.properties.pc]) : tokens.land, 255),
+        transitions: { getFillColor: reducedMotion ? 0 : 450 },
         getLineColor: rgba(tokens.stroke, 255), lineWidthUnits: 'pixels', getLineWidth: 1.2,
-        updateTriggers: { getFillColor: [state.country, state.period, tokens] },
+        updateTriggers: { getFillColor: [state.country, state.period, state.week, tokens] },
       }),
     ];
   }
   const G = state.selGov!, A = curDist!;
   const dgeo = C.dgeo?.[G] || { type: 'FeatureCollection', features: [] };
   const neighbors = neighborsFor(G);
-  const scale = makeScale(Math.max(1, ...Object.values(A.dest)), tokens.ramp);
+  const scale = makeScale(destMax(A.dest), tokens.ramp);
   return [
     new GeoJsonLayer({
       id: 'dist-neighbors', data: neighbors, pickable: true, stroked: true, filled: true,
       highlightedObjectIndex: featIndex(neighbors, state.hoverArea), highlightColor: [28, 171, 226, 50],
-      getFillColor: rgba(tokens.land, 170), getLineColor: rgba(tokens.stroke, 220),
+      getFillColor: rgba(tokens.landFar, 255), getLineColor: rgba(tokens.stroke, 220),
       lineWidthUnits: 'pixels', getLineWidth: 1,
       updateTriggers: { getFillColor: [tokens], getLineColor: [tokens] },
     }),
     // district lines of the surrounding governorates, dashed so they read as context
     new GeoJsonLayer({
       id: 'dist-context', data: contextDistricts(G), pickable: false, stroked: true, filled: false,
-      getLineColor: rgba(tokens.ink2, tokens.dark ? 170 : 160), lineWidthUnits: 'pixels', getLineWidth: 1.1,
+      getLineColor: rgba(tokens.ink2, tokens.dark ? 60 : 45), lineWidthUnits: 'pixels', getLineWidth: 1.1,
       getDashArray: [5, 3], dashJustified: true, extensions: [dashed],
       updateTriggers: { getLineColor: [tokens] },
     } as any),
     // governorate borders on top of the dashed district lines
     new GeoJsonLayer({
       id: 'dist-neighbor-outline', data: neighbors, pickable: false, stroked: true, filled: false,
-      getLineColor: rgba(tokens.ink2, tokens.dark ? 170 : 150), lineWidthUnits: 'pixels', getLineWidth: 1.4,
+      getLineColor: rgba(tokens.ink2, tokens.dark ? 100 : 85), lineWidthUnits: 'pixels', getLineWidth: 1.4,
       updateTriggers: { getLineColor: [tokens] },
     }),
     // land base for the drilled governorate, so districts without data aren't holes
@@ -425,9 +481,10 @@ function mapLayers() {
     new GeoJsonLayer({
       id: 'dist-choropleth', data: dgeo as any, pickable: true, stroked: true, filled: true,
       highlightedObjectIndex: featIndex(dgeo, state.hoverArea), highlightColor: hl as any,
-      getFillColor: (f: any) => rgba(scale(A.dest[f.properties.pc] || 0), 245),
+      getFillColor: (f: any) => rgba(A.dest[f.properties.pc] > 0 ? scale(A.dest[f.properties.pc]) : tokens.land, 255),
+        transitions: { getFillColor: reducedMotion ? 0 : 450 },
       getLineColor: rgba(tokens.stroke, 250), lineWidthUnits: 'pixels', getLineWidth: 1.1,
-      updateTriggers: { getFillColor: [G, state.period, tokens] },
+      updateTriggers: { getFillColor: [state.country, G, state.period, state.week, tokens] },
     }),
     // crisp outline of the drilled governorate
     new GeoJsonLayer({
@@ -464,6 +521,7 @@ function refreshHighlights() {
 // ---------------------------------------------------------- interactions ---
 let cursor = 'grab';
 function onHover(info: any) {
+  if (showCircle()) return;
   const { x, y } = info;
   if (x == null || x < 0) { setHover(null, null); hideTip(); cursor = 'grab'; return; }
 
@@ -539,8 +597,10 @@ function onKey(e: KeyboardEvent) {
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
   if (e.key === 'Escape') {
-    if (state.pinKey) { state.pinKey = null; refreshHighlights(); } else goUp();
-  } else if (e.key === '+' || e.key === '=') zoomBy(1);
+    if (circlePin) { circlePin = null; focusCircle(null); hideTip(); }
+    else if (state.pinKey) { state.pinKey = null; refreshHighlights(); } else if (state.week != null) setWeek(null); else goUp();
+  } else if (showCircle()) return;
+  else if (e.key === '+' || e.key === '=') zoomBy(1);
   else if (e.key === '-' || e.key === '_') zoomBy(-1);
   else if (e.key === '0') fitCurrent();
 }
@@ -603,54 +663,224 @@ function areaTip(pc: string, nm: string): string {
     ${rows ? `<div class="tip-sec">Where they came from</div>${rows}` : ''}${drillHint}`;
 }
 
+// ---------------------------------------------------------------- circle ---
+const narrow = window.matchMedia('(max-width: 1240px)');
+const syncLegend = () => { ($('legendBox') as HTMLDetailsElement).open = !narrow.matches; };
+const hasCircle = () => C.metric_type === 'flow' && C.perweek.some((p) => p.dflows?.length);
+const showCircle = () => state.view === 'circle' && hasCircle();
+let circle: CircleModel = { nodes: [], links: [], total: 0 };
+let circlePin: string | null = null;       // arrow clicked in the circle — stays highlighted
+const planCache = new Map<string, CirclePlan>();
+// Origins keep their map colours; other governorates on the ring get two extra hues.
+function ringColor(g: string): RGB {
+  const main = mainOrigins(null);
+  if (main.includes(g)) return tokens.origins[main.indexOf(g)];
+  const extra = (planCache.get(state.country + ':false:')?.groups ?? []).filter((x) => !main.includes(x));
+  return tokens.ringExtra[extra.indexOf(g)] ?? tokens.originOther;
+}
+function drawCircle() {
+  const el = $('circle'), on = showCircle();
+  el.hidden = !on;
+  $('map').classList.toggle('is-circle', on);
+  $('flowCard').hidden = on;               // the circle already shows every route
+  if (!on) return;
+  const w = el.clientWidth, h = el.clientHeight, compact = Math.min(w, h) < 520;
+  if (!w || !h) return;
+  const G = state.level === 'dist' ? state.selGov : null;
+  const plan = (c: boolean, g: string | null) => {
+    const k = `${state.country}:${c}:${g ?? ''}`;
+    if (!planCache.has(k)) planCache.set(k, planCircle(C, g, c));
+    return planCache.get(k)!;
+  };
+  plan(false, null);
+  circlePin = null;
+  circle = buildCircle(districtFlows(C, shownWeeks(), G), plan(compact, G), nameOf);
+  if (circle.total <= 0) { el.innerHTML = '<p class="circle-none">No movement recorded in this selection.</p>'; $('routesShown').textContent = ''; return; }
+  const r = circleSVG(circle, { w, h, compact, top: state.topC, color: ringColor, canOpen: (g) => !G && !!C.dgeo?.[g] });
+  el.innerHTML = r.svg;
+  $('routesShown').textContent = r.shown < circle.links.length ? `${Math.floor(r.share * 100)}% of movement shown` : `All ${r.shown} routes`;
+}
+function focusCircle(match: ((d: DOMStringMap) => boolean) | null) {
+  const svg = $('circle').querySelector('svg'); if (!svg) return;
+  svg.classList.toggle('focus', !!match);
+  svg.querySelectorAll<SVGGElement>('.cl').forEach((g) => g.classList.toggle('on', !!match?.(g.dataset)));
+}
+// An area hovered in the arrivals list shows the arrows that end there.
+function listFocus(pc: string | null) {
+  if (!showCircle()) return;
+  focusCircle(pc ? (d) => { const l = circle.links.find((x) => x.id === d.l)!; return l.to.id === pc || (state.level === 'gov' && l.to.g === pc); } : null);
+}
+function wireCircle() {
+  const el = $('circle');
+  // The map lies underneath: keep its drag, zoom and click handling out of the circle.
+  for (const t of ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'wheel', 'touchstart', 'touchmove']) el.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+  const part = (e: Event) => {
+    const t = e.target as Element;
+    const l = t.closest<SVGGElement>('.cl')?.dataset.l, n = t.closest<SVGGElement>('.cn')?.dataset.n, g = t.closest<SVGGElement>('.cg')?.dataset.g;
+    return { l: circle.links.find((x) => x.id === l), n: circle.nodes.find((x) => x.id === n), g };
+  };
+  const pinned = () => { focusCircle(circlePin ? (d) => d.l === circlePin : null); };
+  const inGov = (g: string) => (d: DOMStringMap) => { const l = circle.links.find((x) => x.id === d.l)!; return l.from.g === g || l.to.g === g; };
+  const hover = (e: PointerEvent | MouseEvent) => {
+    const r = $('map').getBoundingClientRect(), at = { x: e.clientX - r.left, y: e.clientY - r.top }, { l, n, g } = part(e);
+    if (l) {
+      if (!circlePin) focusCircle((d) => d.l === l.id);
+      const full = (x: typeof l.from) => (x.name === x.group ? x.name : `${x.name}, ${x.group}`);
+      showTip(`<div class="tip-hd"><i class="tip-sw" style="background:${rgbCss(ringColor(l.from.g))}"></i><b>${l.from === l.to ? `Within ${full(l.from)}` : `${full(l.from)} <span class="tip-arw">→</span> ${full(l.to)}`}</b></div>
+        <div class="tip-big"><span class="tv">${fmt(l.v)}</span> ${C.unit}</div>
+        <div class="tip-meta">${people(l.v)}<span>${Math.max(1, Math.round((l.v / circle.total) * 100))}% of all movement</span></div>
+        <div class="tip-hint">${circlePin === l.id ? 'Click again to release' : 'Click to keep highlighted'}</div>`, at);
+    } else if (n) {
+      if (!circlePin) focusCircle((d) => d.a === n.id || d.b === n.id);
+      showTip(`<div class="tip-hd"><b>${n.name === n.group ? n.name : `${n.name}, ${n.group}`}</b></div>
+        <div class="tip-row"><span>${C.unit} left</span><b>${fmt(n.out)}</b></div><div class="tip-row"><span>${C.unit} arrived</span><b>${fmt(n.in)}</b></div>`, at);
+    } else if (g) {
+      if (!circlePin) focusCircle(inGov(g));
+      hideTip();
+    } else { pinned(); hideTip(); }
+  };
+  el.addEventListener('pointermove', hover);
+  el.addEventListener('pointerleave', () => { pinned(); hideTip(); });
+  const open = (g?: string) => { if (g && state.level === 'gov' && C.dgeo?.[g]) { drill(g); return true; } return false; };
+  el.addEventListener('click', (e) => {
+    const { l, g } = part(e);
+    if (open(g)) return;
+    circlePin = l && circlePin !== l.id ? l.id : null;
+    pinned(); if (l) hover(e);
+  });
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { if (open(part(e).g)) e.preventDefault(); } });
+}
+
 // ---------------------------------------------------------------- panels ---
 function updatePanels(selSet: Set<number>) {
   const mult = C.hh_to_people;
-  let total: number, conflict = 0, areasActive: number;
+  let total: number, conflict = 0;
   let barItems: { pc: string; name: string; value: number; drill: boolean }[];
-  let flowPairs: { oName: string; dName: string; v: number; key: string; oPc: string }[];
+  let pairs: { oPc: string; dPc: string; v: number; key: string }[];   // key = matching map arrow, if any
+  let split: { v: number; cls: string; text: string }[];
+  const sum = (r: Record<string, number>) => Object.values(r).reduce((a, b) => a + b, 0);
+  const selfPairs = (r: Record<string, number>) => Object.entries(r).map(([pc, v]) => ({ oPc: pc, dPc: pc, v, key: flowKey(pc, pc) }));
+  const keyed = (r: Arc[]) => r.map((f) => ({ ...f, key: flowKey(f.oPc, f.dPc) }));
 
   if (state.level === 'gov' && curGov) {
     const A = curGov;
     total = A.total;
     conflict = Object.entries(A.reasons).filter(([k]) => /conflict/i.test(k)).reduce((s, [, v]) => s + v, 0);
     barItems = Object.entries(A.dest).map(([pc, v]) => ({ pc, name: nameOf(pc), value: v, drill: !!C.dgeo?.[pc] }));
-    flowPairs = [
-      ...A.flows.map((f) => ({ oName: nameOf(f.oPc), dName: nameOf(f.dPc), v: f.v, key: flowKey(f.oPc, f.dPc), oPc: f.oPc })),
-      ...Object.entries(A.intern).map(([pc, v]) => ({ oName: nameOf(pc), dName: nameOf(pc), v, key: flowKey(pc, pc), oPc: pc })),
+    pairs = [...keyed(A.flows), ...selfPairs(A.intern)];
+    split = [
+      { v: sum(A.intern), cls: 'near', text: 'stayed in their own governorate' },
+      { v: A.flows.reduce((s, f) => s + f.v, 0), cls: 'far', text: 'moved to another governorate' },
     ];
   } else {
     const A = curDist!;
     total = A.total;
     barItems = Object.entries(A.dest).map(([pc, v]) => ({ pc, name: nameOf(pc), value: v, drill: false }));
-    flowPairs = [
-      ...A.inflow.map((f) => ({ oName: nameOf(f.oPc), dName: nameOf(f.dPc), v: f.v, key: flowKey(f.oPc, f.dPc), oPc: f.oPc })),
-      ...A.intern.map((f) => ({ oName: nameOf(f.oPc), dName: nameOf(f.dPc), v: f.v, key: flowKey(f.oPc, f.dPc), oPc: f.oPc })),
-      ...Object.entries(A.internBubble).map(([pc, v]) => ({ oName: nameOf(pc), dName: nameOf(pc), v, key: flowKey(pc, pc), oPc: pc })),
+    pairs = [...A.inflowTo.map((f) => ({ ...f, key: '' })), ...keyed(A.intern), ...selfPairs(A.internBubble)];
+    split = [
+      { v: sum(A.internBubble), cls: 'near', text: 'stayed in their own district' },
+      { v: A.intern.reduce((s, f) => s + f.v, 0), cls: 'mid', text: `moved between districts of ${nameOf(state.selGov!)}` },
+      { v: A.inflow.reduce((s, f) => s + f.v, 0), cls: 'far', text: 'came from another governorate' },
     ];
   }
-  areasActive = barItems.filter((d) => d.value > 0).length;
-  const top = [...barItems].sort((a, b) => b.value - a.value)[0];
+  const areasActive = barItems.filter((d) => d.value > 0).length;
+  const flow = C.metric_type === 'flow';
+  const splitTotal = split.reduce((s, p) => s + p.v, 0);
+  const pct = (v: number, of: number) => { const x = (v / of) * 100; return x > 0 && x < 1 ? '&lt;1%' : x > 99 && x < 100 ? '&gt;99%' : `${Math.round(x)}%`; };
 
-  const flowWord = C.metric_type === 'flow' ? 'displaced' : 'IDPs (present)';
-  const kpis = [
-    { v: fmtK(total), n: `${C.unit} ${flowWord}`, cls: 'cyan' },
-    ...(mult > 1 ? [{ v: `${approx()}${fmtK(total * mult)}`, n: reported() ? 'people (IOM-reported)' : 'people (estimated)', cls: 'accent' }] : []),
-    ...(top && top.value > 0 ? [{ v: top.name, n: `top destination · ${fmtK(top.value)}`, cls: 'name' }] : []),
-    ...(state.level === 'gov' && conflict > 0
-      ? [{ v: `${Math.round((conflict / Math.max(1, total)) * 100)}%`, n: 'conflict-driven', cls: 'red' }]
-      : [{ v: String(areasActive), n: state.level === 'gov' ? 'areas receiving' : 'districts receiving', cls: '' }]),
-  ].slice(0, 4);
-  $('kpis').innerHTML = kpis.map((k) => `<div class="kpi ${k.cls}"><div class="v" title="${k.v}">${k.v}</div><div class="n">${k.n}</div></div>`).join('');
+  // Headline: people first, in one plain sentence, then how far they went.
+  const where = state.level === 'gov' ? (flow ? 'displaced from their homes' : 'living in displacement') : `displaced to or within ${nameOf(state.selGov!)}`;
+  $('hero').innerHTML = `
+    <div class="hero-when">${rangeText()}</div>
+    <div class="hero-num">${mult > 1 ? approx() : ''}${fmtK(total * mult)}</div>
+    <div class="hero-what">people ${where}</div>
+    <div class="hero-sub">${mult > 1 ? `${fmt(total)} ${C.unit} · ${reported() ? 'people as published by IOM' : `people estimated at ${mult} per household`}` : ''}${conflict > 0 ? `<br>${pct(conflict, total)} because of conflict` : ''}</div>
+    ${splitTotal > 0 ? `<div class="hero-ten"><div class="hero-cap">Of every 10 people</div>${tenPeopleSVG(split)}
+      <ul>${split.filter((p) => p.v > 0).map((p) => `<li class="${p.cls}"><b>${pct(p.v, splitTotal)}</b> ${p.text}</li>`).join('')}</ul></div>` : ''}`;
 
-  $('flows').innerHTML = sankeySVG(flowPairs, C.unit, mult, (oPc) => rgbCss(originColor(oPc)), reported() ? '' : '~');
+  // Main origin and main destination.
+  const left: Record<string, number> = {};
+  for (const p of pairs) left[p.oPc] = (left[p.oPc] || 0) + p.v;
+  const from = Object.entries(left).sort((a, b) => b[1] - a[1])[0];
+  const to = [...barItems].sort((a, b) => b.value - a.value)[0];
+  const pairTotal = pairs.reduce((s, p) => s + p.v, 0);
+  $('facts').innerHTML = from && to && total > 0 ? `
+    <div class="fact"><span class="fact-k">Most left from</span><b>${nameOf(from[0])}</b><span class="fact-v"><i style="background:${rgbCss(showCircle() ? ringColor(C.dcent?.[from[0]]?.g ?? from[0]) : originColor(from[0]))}"></i>${pct(from[1], pairTotal)} of departures</span></div>
+    <div class="fact"><span class="fact-k">Most arrived in</span><b>${to.name}</b><span class="fact-v">${pct(to.value, total)} of arrivals</span></div>` : '';
+
+  $('flows').innerHTML = sankeySVG(pairs, { unit: C.unit, mainOrigins: mainOrigins(), nameOf, color: (pc) => rgbCss(pc ? originColor(pc) : tokens.originOther) });
   wireSankey();
 
-  $('trend').innerHTML = trendSVG(C, selSet);
+  const partial = lastWeekPartial();
+  const tl = $('trend');
+  tl.innerHTML = timelineHTML(C, selSet, partial);
+  const n = C.weeks.length, cur = state.week ?? n - 1;
+  tl.setAttribute('aria-valuemin', String(firstWeek(C))); tl.setAttribute('aria-valuemax', String(n - 1)); tl.setAttribute('aria-valuenow', String(cur));
+  tl.setAttribute('aria-valuetext', state.week != null ? `${C.weeks[cur].label}: ${fmt(C.perweek[cur].total)} ${C.unit}` : `${rangeText()}: ${selSet.size} weeks`);
   $('bars').innerHTML = barsHTML(barItems, mult, reported() ? '' : '~');
   wireBars();
-  $('barsSub').textContent = areasActive > 8 ? `top 8 of ${areasActive}` : `${areasActive} ${areasActive === 1 ? 'area' : 'areas'}`;
-  $('trendSub').textContent = C.metric_type === 'flow' ? `${C.weeks.length} weeks` : `${C.weeks.length} rounds`;
+  $('barsSub').textContent = `${C.unit}${areasActive > 8 ? ` · top 8 of ${areasActive}` : ''}`;
+  $('trendSub').textContent = `${C.unit} ${flow ? 'per week, nationwide' : 'per round'}${partial ? ' · striped = week not complete' : ''}`;
+}
+
+// The last week is unfinished if the data was built before that week ended.
+const lastWeekPartial = () => C.metric_type === 'flow' && (C.data_to ? C.data_to < C.weeks[C.weeks.length - 1].end : DATA.generated <= C.weeks[C.weeks.length - 1].end);
+const dayMon = (s: string) => new Date(s + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }).replace('Sept', 'Sep');
+function rangeText() {
+  const idxs = shownWeeks();
+  // Name the dates that have data: not the empty weeks before it, nor days still to come.
+  const a = C.weeks[state.week == null && idxs.length > 1 ? Math.max(idxs[0], firstWeek(C)) : idxs[0]], z = C.weeks[idxs[idxs.length - 1]];
+  if (!a || !z) return '';
+  const end = C.data_to && C.data_to < z.end ? C.data_to : z.end;
+  return `${dayMon(a.start)} – ${dayMon(end)} ${end.slice(0, 4)}`;
+}
+
+// -------------------------------------------------------------- timeline ---
+let playTimer = 0;
+function setWeek(w: number | null) {
+  if (state.playing) stopPlay();
+  state.week = w; state.pinKey = null; hideTip();
+  render();
+}
+function stopPlay() {
+  clearInterval(playTimer); state.playing = false;
+  const b = $('playBtn');
+  b.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-label', 'Play week by week'); b.title = 'Play week by week';
+}
+function startPlay() {
+  // Skip the quiet lead-in: begin at the first week that reaches 2% of the peak.
+  const totals = C.perweek.map((p) => p.total), max = Math.max(...totals);
+  if (max <= 0) return;
+  state.playing = true; state.pinKey = null;
+  state.week = totals.findIndex((v) => v >= max * 0.02);
+  const b = $('playBtn');
+  b.setAttribute('aria-pressed', 'true'); b.setAttribute('aria-label', 'Stop'); b.title = 'Stop';
+  render();
+  playTimer = window.setInterval(() => {
+    if (state.week! >= C.weeks.length - 1) { setWeek(null); return; }   // back to the chosen period
+    state.week!++; render();
+  }, 1700);
+}
+function wireTimeline() {
+  $('playBtn').addEventListener('click', () => (state.playing ? setWeek(null) : startPlay()));
+  const tl = $('trend');
+  const weekAt = (e: Event) => { const c = (e.target as HTMLElement).closest<HTMLElement>('.tl-col'); return c ? Number(c.dataset.w) : null; };
+  tl.addEventListener('click', (e) => { const w = weekAt(e); if (w != null) setWeek(state.week === w ? null : w); });
+  tl.addEventListener('mousemove', (e) => {
+    const w = weekAt(e); if (w == null) { hideTip(); return; }
+    const r = $('map').getBoundingClientRect(), v = C.perweek[w].total;
+    showTip(`<div class="tip-hd"><b>${C.weeks[w].label}</b></div><div class="tip-big"><span class="tv">${fmt(v)}</span> ${C.unit}</div>
+      <div class="tip-meta">${people(v)}</div>${w === C.weeks.length - 1 && lastWeekPartial() ? '<div class="tip-hint">This week was not complete when the data was built</div>' : ''}
+      <div class="tip-hint">${state.week === w ? 'Click to go back to the full period' : 'Click to show only this week'}</div>`, { x: e.clientX - r.left, y: e.clientY - r.top });
+  });
+  tl.addEventListener('mouseleave', hideTip);
+  tl.addEventListener('keydown', (e) => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const last = C.weeks.length - 1;
+    setWeek(state.week == null ? last : Math.max(firstWeek(C), Math.min(last, state.week + step)));
+  });
 }
 
 // Hovering a Sankey ribbon highlights the matching arrow on the map (and vice versa).
@@ -675,8 +905,8 @@ function syncSankey() {
 function wireBars() {
   $('bars').querySelectorAll<HTMLElement>('.br-row').forEach((row) => {
     const pc = row.dataset.pc!;
-    row.addEventListener('mouseenter', () => { state.hoverArea = state.listArea = pc; refreshHighlights(); });
-    row.addEventListener('mouseleave', () => { state.hoverArea = state.listArea = null; refreshHighlights(); });
+    row.addEventListener('mouseenter', () => { state.hoverArea = state.listArea = pc; refreshHighlights(); listFocus(pc); });
+    row.addEventListener('mouseleave', () => { state.hoverArea = state.listArea = null; refreshHighlights(); listFocus(null); });
     if (row.classList.contains('drill')) {
       row.addEventListener('click', () => drill(pc));
       row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); drill(pc); } });
@@ -693,19 +923,28 @@ function updateChrome() {
   $('appTitle').textContent = C.label ? `${C.country} · ${C.label}` : `${C.country} · Displacement Monitor`;
   $('appSub').textContent = C.subtitle ?? (flow ? 'New internal displacement — origin → destination'
     : 'Present internally displaced persons (stock) — by round');
-  $('trendTitle').textContent = flow ? 'Weekly trend' : 'Stock over rounds';
+  $('trendTitle').textContent = flow ? 'When people moved' : 'Stock over rounds';
   $('barsTitle').textContent = state.level === 'gov' ? 'Arrivals by governorate' : 'Arrivals by district';
-  $('flowTitle').textContent = 'Top movements';
+  $('flowTitle').textContent = 'Where people went';
   $('flowSub').textContent = state.level === 'gov'
     ? (flow ? 'governorate → governorate' : 'origin → present area')
-    : 'into ' + nameOf(state.selGov!);
+    : 'district → district';
   const pplNote = !(flow && C.hh_to_people > 1) ? ''
-    : reported() ? `People = individuals as reported by IOM (${C.hh_to_people} per household on average).`
+    : reported() ? `People = individuals as published by IOM, which estimates about ${C.hh_to_people} per household.`
     : `People = households × ${C.hh_to_people} (estimated; this dataset records households only).`;
   $('srcNote').innerHTML = `Source: IOM DTM — ${flow ? (C.label ?? 'Rapid Displacement Tracking') : 'DTM API'}. `
-    + `Boundaries: geoBoundaries. ${pplNote}`;
+    + `Boundaries: geoBoundaries; names and borders do not imply endorsement. ${pplNote}`
+    + (flow ? ' Figures count recorded displacements, not people currently displaced, so someone displaced twice may be counted twice.' : '');
 
+  $('viewSeg').querySelectorAll<HTMLElement>('button').forEach((b) => {
+    b.setAttribute('aria-pressed', String((b.dataset.v === 'circle') === showCircle()));
+    (b as HTMLButtonElement).disabled = b.dataset.v === 'circle' && !hasCircle();
+  });
   updateRefreshPill();
+  const wb = $('weekBadge');
+  wb.hidden = state.week == null;
+  if (state.week != null) wb.innerHTML = `<b>${C.weeks[state.week].label}</b><span>${fmt(curGov?.total ?? curDist?.total ?? 0)} ${C.unit}</span>`;
+  $('hint').hidden = state.week != null || showCircle();
   buildPeriod(flow);
   buildTopN();
 
@@ -733,7 +972,7 @@ function updateRefreshPill() {
   const stale = days > 8 ? 'stale' : days > 3 ? 'aging' : 'fresh';
   const ago = days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
   pill.className = 'refresh ' + stale;
-  pill.innerHTML = `<span class="rdot"></span> Data to ${d(latest)}`;
+  pill.innerHTML = `<span class="rdot"></span> Updated ${d(DATA.generated)}`;
   pill.title = `Data built ${d(DATA.generated)} (${ago}); latest period ends ${d(latest)}`;
 }
 
@@ -743,7 +982,7 @@ function buildPeriod(flow: boolean) {
     lab.textContent = 'Period';
     const n = C.weeks.length;
     const opts = [{ v: 0, t: 'All' }, { v: 4, t: '4 wks' }, { v: 2, t: '2 wks' }, { v: 1, t: 'Latest' }].filter((o) => o.v <= n);
-    seg.innerHTML = opts.map((o) => `<button data-p="${o.v}" aria-pressed="${state.period === o.v}">${o.t}</button>`).join('');
+    seg.innerHTML = opts.map((o) => `<button data-p="${o.v}" aria-pressed="${state.week == null && state.period === o.v}">${o.t}</button>`).join('');
   } else {
     lab.textContent = 'Round';
     const n = C.weeks.length; const cur = state.period < 0 || state.period >= n ? n - 1 : state.period;
@@ -751,52 +990,55 @@ function buildPeriod(flow: boolean) {
     $('roundSel').addEventListener('change', (e) => { state.period = Number((e.target as HTMLSelectElement).value); render(); });
   }
   seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
-    state.period = Number((b as HTMLElement).dataset.p); state.pinKey = null; render();
+    state.period = Number((b as HTMLElement).dataset.p); state.week = null; stopPlay(); state.pinKey = null; render();
   }));
-  // human-readable range of the selected weeks
-  const idxs = selectedWeekIdxs(C, state.period);
-  const a = C.weeks[idxs[0]], z = C.weeks[idxs[idxs.length - 1]];
-  const d = (s: string) => new Date(s + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  $('periodRange').textContent = a && z ? `· ${d(a.start)} – ${d(z.end)}` : '';
+  $('periodRange').textContent = `· ${rangeText()}`;
 }
 
 function buildTopN() {
   const seg = $('topNSeg');
-  const opts = [{ v: 10, t: 'Top 10' }, { v: 20, t: 'Top 20' }, { v: 0, t: 'All' }];
-  seg.innerHTML = opts.map((o) => `<button data-n="${o.v}" aria-pressed="${state.topN === o.v}">${o.t}</button>`).join('');
+  const circ = showCircle(), cur = circ ? state.topC : state.topN;
+  const opts = [...(circ ? [25, 50] : [10, 20]).map((v) => ({ v, t: 'Top ' + v })), { v: 0, t: 'All' }];
+  seg.innerHTML = opts.map((o) => `<button data-n="${o.v}" aria-pressed="${cur === o.v}">${o.t}</button>`).join('');
   seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
-    state.topN = Number((b as HTMLElement).dataset.n); state.pinKey = null; render();
+    state[circ ? 'topC' : 'topN'] = Number((b as HTMLElement).dataset.n); state.pinKey = null; render();
   }));
 }
 
 function buildLegend() {
+  if (showCircle()) {
+    $('legend').innerHTML = `
+      <div class="lg-sec"><div class="lg-t">How to read it</div>
+        <div class="lg-read"><svg width="150" height="26" aria-hidden="true"><g fill="var(--legend-arrow)"><rect width="7" height="26"/><path d="M8 1C50 2 80 9 121 11.5L117 4l24 9-24 9 4-7.5C80 17 50 24 8 25Z" opacity=".68"/><rect x="143" width="7" height="26" opacity=".35"/></g></svg></div>
+        <div class="lg-ends lg-wide"><span>left here</span><span>arrived here</span></div></div>
+      <div class="lg-sec lg-txt">Colour shows where they left.<br>Wide start = more ${C.unit}.<br>Pale = same governorate.</div>`;
+    return;
+  }
   const A = curGov ?? curDist!;
-  const maxDest = Math.max(0, ...Object.values(A.dest));
   const ramp = tokens.ramp.map((c) => `<i style="background:rgb(${c.join(',')})"></i>`).join('');
-  // Arrow swatches at the map's current zoom so the legend matches what you see.
-  const k = Math.min(1.25, zoomK());
-  const maxV = scene.maxV;
-  const samples = [maxV, maxV / 4, maxV / 16].filter((v) => v >= 1).map((v) => Math.round(v));
-  const nTotal = state.level === 'gov' ? (curGov?.flows.length ?? 0) : (curDist ? curDist.intern.length + Math.min(6, curDist.inflow.length) : 0);
+  const k = Math.min(1.25, zoomK()), maxV = scene.maxV;   // same widths as on the map
+  const samples = [maxV / 16, maxV].filter((v) => v >= 1).map((v) => Math.round(v));
+  const nTotal = curGov ? curGov.flows.length : curDist!.intern.length + curDist!.inflow.length;
   const nShown = scene.arrows.length;
+  // Only origins that are on the map right now.
+  const seen = new Set([...scene.arrows, ...scene.loops].map((a) => a.key.split(SEP)[0]));
+  const main = mainOrigins().filter((pc) => seen.has(pc));
+  const chip = (c: RGB, t: string) => `<span class="lg-chip"><i style="background:${rgbCss(c)}"></i>${t}</span>`;
   $('legend').innerHTML = `
     <div class="lg-sec">
-      <div class="lg-t">Arrivals <span>${C.unit}</span></div>
-      <div class="lg-ramp">${ramp}</div>
-      <div class="lg-ends"><span>0</span><span>${fmtK(maxDest)}</span></div>
+      <div class="lg-t">Arrow colour <span>where people left · ↻ stayed in area</span></div>
+      <div class="lg-chips">${main.map((pc) => chip(originColor(pc), nameOf(pc))).join('')}${[...seen].some((pc) => !main.includes(pc)) ? chip(tokens.originOther, 'Other') : ''}</div>
     </div>
     <div class="lg-sec">
-      <div class="lg-t">Movement <span>arrow width</span></div>
+      <div class="lg-t">Arrow width <span>${C.unit}</span></div>
       <div class="lg-arrows">${samples.map((v) => `<span class="lg-arrow">${legendArrowSVG(arrowWidth(v, maxV, k), undefined, 34)}<b>${fmtK(v)}</b></span>`).join('')}</div>
     </div>
     <div class="lg-sec">
-      <div class="lg-t">Within area</div>
-      <div class="lg-row"><span class="lg-loop" aria-hidden="true"></span><span>same area</span></div>
-    </div>
-    <div class="lg-sec lg-note">
-      <div><b>Colour</b> = where people left from</div>
-      <div>${nShown < nTotal ? `Showing ${nShown} of ${nTotal} routes` : `All ${nTotal} routes shown`}</div>
+      <div class="lg-t">Area colour <span>arrivals</span></div>
+      <div class="lg-ramp">${ramp}</div>
+      <div class="lg-ends"><span>few</span><span>${fmtK(destMax(A.dest))}</span></div>
     </div>`;
+  $('routesShown').textContent = nShown < nTotal ? `${nShown} of ${nTotal} routes` : `All ${nTotal} routes`;
 }
 
 // -------------------------------------------------------------- controls ---
@@ -812,7 +1054,15 @@ function buildCountrySelector(labels: string[]) {
 }
 
 function wireControls() {
+  wireCircle();
+  $('viewSeg').addEventListener('click', (e) => {
+    const v = (e.target as HTMLElement).closest<HTMLElement>('button')?.dataset.v as State['view'] | undefined;
+    if (!v || v === state.view) return;
+    state.view = v; state.hoverKey = state.pinKey = state.hoverArea = state.listArea = null;
+    hideTip(); syncLegend(); render();
+  });
   wireMapClicks();
+  wireTimeline();
   $('backBtn').addEventListener('click', goUp);
   $('zoomIn').addEventListener('click', () => zoomBy(1));
   $('zoomOut').addEventListener('click', () => zoomBy(-1));
@@ -835,8 +1085,8 @@ function wireControls() {
   // Pointer over a floating control = not over the map: clear map hover state.
   document.querySelectorAll<HTMLElement>('.mapbox, .maptools, .hint').forEach((el) =>
     el.addEventListener('pointerenter', () => { hideTip(); setHover(null, null); }));
-  // Collapse the legend by default on small screens so it never covers the map.
-  if (window.innerWidth < 720) ($('legendBox') as HTMLDetailsElement).open = false;
+  // Collapse the legend by default on narrower screens so it never covers the map.
+  syncLegend(); narrow.addEventListener('change', syncLegend);
 }
 
 function initTheme() {

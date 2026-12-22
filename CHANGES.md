@@ -1,3 +1,37 @@
+# v1.3: the circle, and data to mid-December (2026-12-22)
+
+- **New opening view: a circular origin → destination plot.** Districts sit around a ring,
+  grouped by governorate. Each arrow starts wide on the solid part of the ring, where people
+  left, narrows, and ends in a pointed head at the pale part, where they arrived. It opens
+  with the 25 largest routes; Top 50 and All show the rest. Hover a route or place to isolate
+  it, click a governorate name to open it. The map is one click away under **View**.
+- On phones and small windows the circle shows governorates only, so it stays readable.
+- **Data:** West Coast Escalation to 15 December (IOM dataset of 16 December) and Rapid
+  Displacement Tracking to 19 December 2026.
+- The app now opens on the whole recorded period instead of the last four weeks, and dates
+  shown are those that have data.
+- The source note says the figures count recorded displacements, not people currently displaced.
+
+# v1.2: easier to read, week-by-week playback (2026-12-22)
+
+- **Headline panel.** People displaced in large type, then "of every 10 people": how many
+  stayed in their own governorate and how many moved to another. Main origin and main
+  destination sit below it.
+- **Timeline under the map.** Weekly columns replace the small trend chart. Click a week (or
+  use ← / →) to show only that week; ▶ plays the weeks in order. While single weeks are
+  shown, colour and width scales stay fixed to the busiest week, so weeks are comparable.
+  A last week that had not ended when the data was built is striped.
+- **Arrow colours mean something.** The three largest origins over the whole dataset have a
+  fixed colour and all others are grey, so changing the period never repaints an area. The
+  colours were checked for colour-blind separation in light and dark.
+- **Flat arrows** with a clear rim replace the glossy ones, and they draw themselves in when
+  the selection changes. The default is now Top 10. Top destinations carry name + number tags.
+- **From → to diagram** covers all movement: smaller places are grouped as "Other" instead
+  of being left out, and district arrivals now match the arrivals list.
+- Areas with no arrivals are blank instead of pale blue. District view frames the districts
+  where people arrived. The header shows the date the data was built, not the end of a week
+  that had not finished.
+
 # v1.1: visual and interaction overhaul (2026-10-03)
 
 This is a separate copy of the app. The original v1.0 folder was not touched. The data

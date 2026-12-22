@@ -6,13 +6,8 @@
 // body, so it always follows the curve's tangent (it can never "detach" or point off
 // at an angle the way a separate billboard icon on a 3D arc does).
 //
-// The 3D look comes from four cheap passes per arrow:
-//   1. a soft ground shadow along a *flatter* curve between the same two points — the
-//      ends touch the ground, the middle lifts off, which reads as height;
-//   2. the body: a tapered ribbon with a tail→head colour gradient;
-//   3. a glossy highlight strip offset toward the light (screen-up), and a faint core
-//      shade on the opposite side, which make the ribbon read as a rounded tube;
-//   4. a crisp darker rim.
+// Each arrow is a flat tapered ribbon: faint where people left, solid where they arrived,
+// with a thin surface-coloured rim that keeps crossing arrows apart, and a soft shadow.
 import type { RGB, Tokens } from './data';
 
 type Pt = [number, number];
@@ -31,13 +26,14 @@ export interface Scene {
   zoomK: number;             // gentle growth with zoom (1 at the level's home view)
   tokens: Tokens;
   animate: boolean;
+  grow: number;              // 0→1 while arrows draw themselves from origin to destination
 }
 
 export interface Projector { project(lngLat: number[]): number[]; }
 
 // ------------------------------- sizing -------------------------------------
 // Shared with the legend so the swatches match the map exactly.
-export const ARROW_W = { min: 2.2, max: 14 };
+export const ARROW_W = { min: 1.8, max: 17 };
 export function arrowWidth(v: number, maxV: number, k = 1) {
   return (ARROW_W.min + (ARROW_W.max - ARROW_W.min) * Math.sqrt(Math.max(0, v) / Math.max(1, maxV))) * k;
 }
@@ -135,28 +131,6 @@ function shape(P: Poly, s0: number, sTip: number, w: number, headW: number, head
   return { outline: o, c, n, hw, tail: c[0], tip: [tipP.x, tipP.y], base: [baseP.x, baseP.y], dir: [dx, dy], headW, headL };
 }
 
-// A ribbon along the body, offset toward screen-up (sign = +1) or screen-down (-1).
-function sideStrip(S: Shape, sign: number, offF: number, widthF: number, from = 0.06, to = 0.97): Path2D {
-  const { c, n, hw } = S, N = c.length - 1;
-  const i0 = Math.round(N * from), i1 = Math.round(N * to);
-  const L: Pt[] = [], R: Pt[] = [];
-  for (let i = i0; i <= i1; i++) {
-    // Choose the normal side facing the light; weight by how much it faces it so the
-    // strip glides smoothly to the centre where the tube runs vertically.
-    const up = -n[i][1];
-    const off = sign * up * hw[i] * offF;
-    const cx = c[i][0] + n[i][0] * off, cy = c[i][1] + n[i][1] * off;
-    const h = hw[i] * widthF;
-    L.push([cx + n[i][0] * h, cy + n[i][1] * h]);
-    R.push([cx - n[i][0] * h, cy - n[i][1] * h]);
-  }
-  const p = new Path2D();
-  L.forEach((q, k) => (k ? p.lineTo(q[0], q[1]) : p.moveTo(q[0], q[1])));
-  for (let k = R.length - 1; k >= 0; k--) p.lineTo(R[k][0], R[k][1]);
-  p.closePath();
-  return p;
-}
-
 // ------------------------------- colour -------------------------------------
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const css = (c: RGB, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
@@ -170,6 +144,7 @@ export class FlowOverlay {
   private dpr = 1;
   private w = 0; private h = 0;
   private hits: Hit[] = [];
+  avoid: number[][] = [];                 // [x0, y0, x1, y1] boxes labels must not cover
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -227,12 +202,12 @@ export class FlowOverlay {
       const headW = Math.max(wv * 2.15 + 3, 9 * Math.min(1.3, k));
       const headL = headW * 0.95;
       const P = quad(p0, p1, BEND);
-      const s0 = dotR + 2, sTip = P.len - Math.max(3, dotR);
+      const s0 = dotR + 2, sTip = s0 + (P.len - Math.max(3, dotR) - s0) * S.grow;
       const sh = shape(P, s0, sTip, wv, headW, headL);
       if (!sh) continue;
       const sb = shadowBend(L, k), lift = (BEND - sb) * L;
       const Ps = quad(p0, p1, sb);
-      const shadow = shape(Ps, s0, Ps.len - Math.max(3, dotR), wv, headW, headL);
+      const shadow = shape(Ps, s0, s0 + (Ps.len - Math.max(3, dotR) - s0) * S.grow, wv, headW, headL);
       const e = S.emph(a.key);
       items.push({ key: a.key, S: sh, shadow, lift, color: a.secondary ? mix(a.color, WHITE, 0.25) : a.color, e, soft: a.secondary });
       const ok = a.o.join(',');
@@ -243,15 +218,15 @@ export class FlowOverlay {
       const c = proj(l.pos);
       if (c[0] < -60 || c[1] < -60 || c[0] > w + 60 || c[1] > h + 60) continue;
       const f = Math.sqrt(l.v / Math.max(1, S.maxLoop));
-      const R = (11 + f * 15) * Math.min(1.6, k);
-      const wv = Math.min(arrowWidth(l.v, Math.max(S.maxLoop, S.maxV), k) * 0.85, R * 0.55);
+      const R = (11 + f * 13) * Math.min(1.1, k);
+      const wv = Math.min(arrowWidth(l.v, Math.max(S.maxLoop, S.maxV), k) * 0.8, R * 0.42);
       const headW = Math.max(wv * 2.1 + 3, 8);
       // Start lower-left, run clockwise over the top, head lands on the right side.
       const P = circleArc(c, R, Math.PI * 0.82, Math.PI * 2.32);
-      const sh = shape(P, 0, P.len, wv, headW, headW * 0.95);
+      const sh = shape(P, 0, P.len * S.grow, wv, headW, headW * 0.95);
       if (!sh) continue;
       const Ps = circleArc([c[0] + 1.2, c[1] + 2.4], R, Math.PI * 0.82, Math.PI * 2.32);
-      items.push({ key: l.key, S: sh, shadow: shape(Ps, 0, Ps.len, wv, headW, headW * 0.95), lift: 2, color: l.color, e: S.emph(l.key), loop: true });
+      items.push({ key: l.key, S: sh, shadow: shape(Ps, 0, Ps.len * S.grow, wv, headW, headW * 0.95), lift: 2, color: l.color, e: S.emph(l.key), loop: true });
     }
 
     const alphaOf = (e: Emph) => (e === 'dim' ? 0.14 : 1);
@@ -259,7 +234,7 @@ export class FlowOverlay {
     // ---- pass 1: ground shadows (all of them, so no arrow casts onto another) ----
     // The higher an arrow floats, the softer and fainter its shadow — like a real one.
     const base: RGB = tk.dark ? BLACK : [16, 40, 56];
-    const baseA = tk.dark ? 0.55 : 0.28;
+    const baseA = tk.dark ? 0.5 : 0.2;
     const FAR = 20000;
     ctx.save();
     ctx.translate(-FAR, 0);
@@ -287,33 +262,19 @@ export class FlowOverlay {
         ctx.restore();
       }
 
-      // body gradient: lighter, slightly translucent tail → saturated head
+      // rim first, so it only shows outside the body
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = css(tk.dark ? tk.bg : WHITE, 0.85);
+      ctx.stroke(sh.outline);
+
+      // body: faint tail (where people left) → solid head (where they arrived)
       const g = ctx.createLinearGradient(sh.tail[0], sh.tail[1], sh.tip[0], sh.tip[1]);
-      g.addColorStop(0, css(mix(color, WHITE, 0.42), 0.82));
-      g.addColorStop(0.55, css(color, 0.97));
-      g.addColorStop(1, css(mix(color, BLACK, 0.12), 1));
+      const pale = tk.dark ? tk.bg : WHITE;
+      g.addColorStop(0, css(mix(color, pale, 0.5)));
+      g.addColorStop(0.6, css(color));
+      g.addColorStop(1, css(color));
       ctx.fillStyle = g;
       ctx.fill(sh.outline);
-
-      // tube shading: core shade (away from light) then gloss (toward light)
-      ctx.fillStyle = css(mix(color, BLACK, 0.45), 0.22);
-      ctx.fill(sideStrip(sh, -1, 0.42, 0.34));
-      ctx.fillStyle = css(WHITE, tk.dark ? 0.32 : 0.42);
-      ctx.fill(sideStrip(sh, 1, 0.38, 0.26));
-
-      // head facet: light the upper half so the head reads as a raised wedge
-      const [bx, by] = sh.base, [dx, dy] = sh.dir, hn: Pt = [-dy, dx];
-      const up = hn[1] < 0 ? 1 : -1;
-      const wing: Pt = [bx + hn[0] * up * sh.headW / 2 - dx * sh.headL * 0.14, by + hn[1] * up * sh.headW / 2 - dy * sh.headL * 0.14];
-      const facet = new Path2D();
-      facet.moveTo(sh.tip[0], sh.tip[1]); facet.lineTo(wing[0], wing[1]); facet.lineTo(bx - dx * sh.headL * 0.05, by - dy * sh.headL * 0.05); facet.closePath();
-      ctx.fillStyle = css(WHITE, tk.dark ? 0.16 : 0.22);
-      ctx.fill(facet);
-
-      // crisp rim
-      ctx.lineWidth = 0.9;
-      ctx.strokeStyle = css(mix(color, BLACK, 0.38), tk.dark ? 0.7 : 0.55);
-      ctx.stroke(sh.outline);
 
       // travelling light pulses (direction cue)
       if (S.animate && it.e !== 'dim') this.pulses(sh, t, k);
@@ -352,7 +313,7 @@ export class FlowOverlay {
       const f = (s - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1);
       const x = c[i - 1][0] + (c[i][0] - c[i - 1][0]) * f, y = c[i - 1][1] + (c[i][1] - c[i - 1][1]) * f;
       if (x < -30 || y < -30 || x > this.w + 30 || y > this.h + 30) continue;
-      const r = Math.max(1.1, (hw[i - 1] + (hw[i] - hw[i - 1]) * f) * 0.62);
+      const r = Math.max(1.1, (hw[i - 1] + (hw[i] - hw[i - 1]) * f) * 0.42);
       const u = s / len, fade = Math.min(1, u / 0.12, (1 - u) / 0.12);
       const g = ctx.createRadialGradient(x, y, 0, x, y, r * 1.8);
       g.addColorStop(0, `rgba(255,255,255,${0.75 * fade})`);
@@ -365,7 +326,7 @@ export class FlowOverlay {
   private labels(vp: Projector, S: Scene) {
     const { ctx, w, h } = this;
     const tk = S.tokens;
-    const halo = css(tk.bg, 0.92);
+    const halo = css(tk.land, 0.9);
     const style: Record<LabelSpec['cls'], { font: string; color: string; sub?: string }> = {
       sel: { font: '700 13px Roboto, system-ui, sans-serif', color: css(tk.ink) },
       big: { font: '700 12.5px Roboto, system-ui, sans-serif', color: css(tk.ink) },
@@ -373,7 +334,7 @@ export class FlowOverlay {
       faint: { font: '500 10.5px Roboto, system-ui, sans-serif', color: css(tk.mut, 0.85) },
       ctx: { font: '600 10.5px Roboto, system-ui, sans-serif', color: css(tk.ink2, 0.62) },
     };
-    const placed: [number, number, number, number][] = [];
+    const placed = this.avoid.map((b) => [...b]) as [number, number, number, number][];
     const items = S.labels
       .map((l) => ({ l, p: vp.project(l.pos) }))
       .filter(({ p }) => p[0] > -60 && p[1] > -20 && p[0] < w + 60 && p[1] < h + 20)
@@ -381,44 +342,50 @@ export class FlowOverlay {
     ctx.save();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
+    const free = (b: [number, number, number, number]) => !placed.some((q) => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]);
+    const NUM = '700 12px Roboto, system-ui, sans-serif';
     for (const { l, p } of items) {
       const st = style[l.cls];
       ctx.font = st.font;
       const tw = ctx.measureText(l.text).width;
-      let sw = 0;
-      if (l.sub) { ctx.font = '600 10px Roboto, system-ui, sans-serif'; sw = ctx.measureText(l.sub).width; ctx.font = st.font; }
-      const bw = Math.max(tw, sw) + 6, bh = l.sub ? 28 : 15;
-      const box: [number, number, number, number] = [p[0] - bw / 2, p[1] - 8, p[0] + bw / 2, p[1] - 8 + bh];
-      if (placed.some((q) => box[0] < q[2] && box[2] > q[0] && box[1] < q[3] && box[3] > q[1])) continue;
-      placed.push(box);
-      ctx.lineWidth = 3.4; ctx.strokeStyle = halo;
-      ctx.strokeText(l.text, p[0], p[1]);
-      ctx.fillStyle = st.color;
-      ctx.fillText(l.text, p[0], p[1]);
-      if (l.sub) {
-        ctx.font = '600 10px Roboto, system-ui, sans-serif';
-        ctx.strokeText(l.sub, p[0], p[1] + 12.5);
-        ctx.fillStyle = css(tk.ink2, 0.95);
-        ctx.fillText(l.sub, p[0], p[1] + 12.5);
+      if (!l.sub) {
+        const box: [number, number, number, number] = [p[0] - tw / 2 - 3, p[1] - 8, p[0] + tw / 2 + 3, p[1] + 7];
+        if (!free(box)) continue;
+        placed.push(box);
+        ctx.lineWidth = 3.4; ctx.strokeStyle = halo; ctx.strokeText(l.text, p[0], p[1]);
+        ctx.fillStyle = st.color; ctx.fillText(l.text, p[0], p[1]);
+        continue;
       }
+      // Top destinations: a name + arrivals tag set beside the arrowheads, trying the
+      // nearest free side so neighbouring tags never cover each other.
+      ctx.font = NUM; const nw = ctx.measureText(l.sub).width;
+      const bw = tw + nw + 22, bh = 23, r = 20;
+      const spots: Pt[] = [[0, r + 6], [0, -r - 8], [-bw / 2 - r, 0], [bw / 2 + r, 0], [-bw / 2 - 6, r + 8], [bw / 2 + 6, r + 8],
+        [-bw / 2 - 6, -r - 8], [bw / 2 + 6, -r - 8], [0, r + 32], [0, -r - 34], [-bw / 2 - r, 26], [bw / 2 + r, 26]];
+      const boxAt = ([dx, dy]: Pt): [number, number, number, number] => [p[0] + dx - bw / 2, p[1] + dy - bh / 2, p[0] + dx + bw / 2, p[1] + dy + bh / 2];
+      const spot = spots.find((q) => { const b = boxAt(q); return free(b) && b[0] > 4 && b[2] < w - 4 && b[3] < h - 4; });
+      if (!spot) continue;
+      const b = boxAt(spot);
+      placed.push([b[0] - 2, b[1] - 2, b[2] + 2, b[3] + 2]);
+      const cy = p[1] + spot[1];
+      ctx.save();
+      ctx.shadowColor = 'rgba(10,30,45,.28)'; ctx.shadowBlur = 8 * this.dpr; ctx.shadowOffsetY = 2 * this.dpr;
+      ctx.fillStyle = tk.dark ? css(tk.ink) : css(WHITE);
+      ctx.beginPath(); ctx.roundRect(b[0], b[1], bw, bh, 7); ctx.fill();
+      ctx.restore();
+      ctx.textAlign = 'left';
+      ctx.font = st.font; ctx.fillStyle = tk.dark ? css(tk.bg) : css(tk.ink); ctx.fillText(l.text, b[0] + 8, cy + 0.5);
+      ctx.font = NUM; ctx.fillStyle = '#0e6388'; ctx.fillText(l.sub, b[0] + 14 + tw, cy + 0.5);
+      ctx.textAlign = 'center';
     }
     ctx.restore();
   }
 }
 
-/** Small standalone arrow for the legend, drawn with the same geometry and shading. */
+/** Small standalone arrow for the legend, drawn at the same width as on the map. */
 export function legendArrowSVG(width: number, color = 'var(--legend-arrow)', len = 46): string {
-  const hw = width / 2, headW = Math.max(width * 2.15 + 3, 9), headL = headW * 0.95;
-  len = Math.max(len, headL + 22);              // always show a shaft, not just the head
-  const y = 12 + Math.max(0, headW / 2 - 6), x0 = 3 + hw * 0.3, x1 = len - headL;
-  const tail = hw * 0.3;
-  const d = `M${x0} ${y - tail} C${x0 + (x1 - x0) * 0.35} ${y - hw * 0.8} ${x0 + (x1 - x0) * 0.6} ${y - hw} ${x1} ${y - hw}
-    L${x1 - headL * 0.14} ${y - headW / 2} L${len} ${y} L${x1 - headL * 0.14} ${y + headW / 2} L${x1} ${y + hw}
-    C${x0 + (x1 - x0) * 0.6} ${y + hw} ${x0 + (x1 - x0) * 0.35} ${y + hw * 0.8} ${x0} ${y + tail}
-    A${tail} ${tail} 0 0 1 ${x0} ${y - tail} Z`;
-  const H = y * 2;
-  return `<svg width="${len + 2}" height="${H}" viewBox="0 0 ${len + 2} ${H}" aria-hidden="true">
-    <path d="${d}" fill="${color}" stroke="rgba(0,0,0,.25)" stroke-width=".8"/>
-    <path d="M${x0 + 4} ${y - hw * 0.35} L${x1 - 1} ${y - hw * 0.45}" stroke="rgba(255,255,255,.5)" stroke-width="${Math.max(0.8, hw * 0.45)}" stroke-linecap="round" fill="none"/>
-  </svg>`;
+  const hw = width / 2, headW = Math.max(width * 2.15 + 3, 9), headL = headW * 0.8, H = headW + 2, y = H / 2;
+  len = Math.max(len, headL + 24);
+  const x1 = len - headL;
+  return `<svg width="${len}" height="${H}" viewBox="0 0 ${len} ${H}" aria-hidden="true"><path fill="${color}" d="M0 ${y - hw * 0.4} L${x1} ${y - hw} V${y - headW / 2} L${len} ${y} L${x1} ${y + headW / 2} V${y + hw} L0 ${y + hw * 0.4} Z"/></svg>`;
 }

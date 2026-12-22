@@ -1,73 +1,74 @@
 import { fmt, fmtK } from './data';
 
-// Bipartite origin→destination Sankey (from-column left, to-column right). An area can
-// appear on both sides — including self-loops (e.g. Taiz→Taiz), which are shown. Ribbons
-// and origin nodes are coloured by origin via `colorFn(oPc)`. Link paths carry data-key so
-// main.ts can wire hover → highlight the matching map arrow.
+// From → to diagram that accounts for ALL movement in the selection: the three main origins
+// (same colours as the map arrows) and the five largest destinations are named, the rest is
+// folded into "Other". Ribbons that stand for one route carry its data-key, so main.ts can
+// link hover to the matching map arrow.
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+const OTHER = '';
 
 export function sankeySVG(
-  flows: { oName: string; dName: string; v: number; key: string; oPc: string }[],
-  unit: string, mult = 1, colorFn: (oPc: string) => string = () => 'var(--accent)', approx = '~',
+  routes: { oPc: string; dPc: string; v: number; key: string }[],
+  opt: { unit: string; mainOrigins: string[]; nameOf: (pc: string) => string; color: (oPc: string) => string },
 ): string {
-  const top = flows.filter((f) => f.v > 0).sort((a, b) => b.v - a.v).slice(0, 9);
-  if (top.length === 0) return `<p class="empty">No area-to-area movement in this selection.</p>`;
+  routes = routes.filter((r) => r.v > 0);
+  if (routes.length === 0) return `<p class="empty">No movement in this selection.</p>`;
 
-  const L = new Map<string, { val: number; oPc: string }>(), R = new Map<string, number>();
-  for (const f of top) {
-    const l = L.get(f.oName) || { val: 0, oPc: f.oPc }; l.val += f.v; L.set(f.oName, l);
-    R.set(f.dName, (R.get(f.dName) || 0) + f.v);
+  const dSum = new Map<string, number>();
+  for (const r of routes) dSum.set(r.dPc, (dSum.get(r.dPc) || 0) + r.v);
+  const ranked = [...dSum.entries()].sort((a, b) => b[1] - a[1]).map(([pc]) => pc);
+  const named = new Set(ranked.length <= 6 ? ranked : ranked.slice(0, 5));
+
+  type Link = { o: string; d: string; v: number; key: string; n: number };
+  const links = new Map<string, Link>(), L = new Map<string, number>(), R = new Map<string, number>();
+  for (const r of routes) {
+    const o = opt.mainOrigins.includes(r.oPc) ? r.oPc : OTHER, d = named.has(r.dPc) ? r.dPc : OTHER;
+    const id = o + '|' + d, l = links.get(id) ?? { o, d, v: 0, key: '', n: 0 };
+    l.v += r.v; l.n++; l.key = l.n === 1 ? r.key : '';
+    links.set(id, l);
+    L.set(o, (L.get(o) || 0) + r.v); R.set(d, (R.get(d) || 0) + r.v);
   }
-  const total = top.reduce((s, f) => s + f.v, 0);
-  const Lnodes = [...L.entries()].sort((a, b) => b[1].val - a[1].val);
-  const Rnodes = [...R.entries()].sort((a, b) => b[1] - a[1]);
+  // Largest first, "Other" always last.
+  const order = (m: Map<string, number>) => [...m.entries()].sort((a, b) => Number(a[0] === OTHER) - Number(b[0] === OTHER) || b[1] - a[1]);
+  const Ls = order(L), Rs = order(R), total = routes.reduce((s, r) => s + r.v, 0);
 
-  const W = 320, nodeW = 10, labelW = 78, padTop = 18, padBot = 8, gap = 9;
-  const maxN = Math.max(Lnodes.length, Rnodes.length);
-  const H = Math.max(220, Math.min(440, maxN * 44));
-  const barsH = H - padTop - padBot - (maxN - 1) * gap;
-  const scale = barsH / total;
-  const xL0 = labelW, xL1 = labelW + nodeW, xR0 = W - labelW - nodeW, xR1 = W - labelW;
-  const midX = (xL1 + xR0) / 2;
-
-  type N = { y: number; h: number; off: number };
-  const place = (rows: number[]) => {
-    const used = rows.reduce((s, v) => s + v * scale, 0) + (rows.length - 1) * gap;
-    let y = padTop + ((H - padTop - padBot) - used) / 2;
-    return rows.map((v) => { const n: N = { y, h: v * scale, off: 0 }; y += v * scale + gap; return n; });
+  const W = 350, labW = 110, nodeW = 8, top = 22, gap = 10, H = 262, maxN = Math.max(Ls.length, Rs.length);
+  const scale = (H - top - 6 - (maxN - 1) * gap) / total;
+  const xL = labW, xR = W - labW - nodeW, mid = W / 2;
+  type N = { y: number; h: number; off: number; ly: number };
+  const place = (rows: [string, number][]) => {
+    const used = total * scale + (rows.length - 1) * gap;
+    let y = top + (H - top - 6 - used) / 2;
+    const out = new Map<string, N>();
+    for (const [k, v] of rows) { const h = v * scale; out.set(k, { y, h, off: 0, ly: y + h / 2 }); y += h + gap; }
+    // Two-line labels need 27px each: push down, then back up from the bottom edge.
+    const ns = [...out.values()];
+    ns.forEach((n, i) => { n.ly = Math.max(n.ly, i ? ns[i - 1].ly + 27 : top + 10); });
+    for (let i = ns.length - 1; i >= 0; i--) ns[i].ly = Math.min(ns[i].ly, i === ns.length - 1 ? H - 14 : ns[i + 1].ly - 27);
+    return out;
   };
-  const LP = new Map<string, N>(); place(Lnodes.map((n) => n[1].val)).forEach((n, i) => LP.set(Lnodes[i][0], n));
-  const RP = new Map<string, N>(); place(Rnodes.map((n) => n[1])).forEach((n, i) => RP.set(Rnodes[i][0], n));
+  const LP = place(Ls), RP = place(Rs);
+  const label = (pc: string, other: string) => (pc === OTHER ? other : opt.nameOf(pc));
 
-  const links = top.map((f) => {
-    const l = LP.get(f.oName)!, r = RP.get(f.dName)!;
-    const th = Math.max(1, f.v * scale);
-    const y0 = l.y + l.off + th / 2; l.off += f.v * scale;
-    const y1 = r.y + r.off + th / 2; r.off += f.v * scale;
-    const col = colorFn(f.oPc);
-    const ppl = mult > 1 ? ` · ${approx}${fmtK(f.v * mult)} ppl` : '';
-    const self = f.oName === f.dName ? ' (within area)' : '';
-    return `<path class="sk-link" data-key="${esc(f.key)}" fill="none" stroke="${col}"
-      d="M${xL1} ${y0.toFixed(1)} C${midX} ${y0.toFixed(1)} ${midX} ${y1.toFixed(1)} ${xR0} ${y1.toFixed(1)}"
-      stroke-width="${th.toFixed(1)}"><title>${esc(f.oName)} → ${esc(f.dName)}${self}: ${fmt(f.v)} ${esc(unit)}${ppl}</title></path>`;
+  const ribbons = Ls.flatMap(([o]) => Rs.map(([d]) => links.get(o + '|' + d)).filter(Boolean) as Link[]).map((f) => {
+    const l = LP.get(f.o)!, r = RP.get(f.d)!, th = f.v * scale;
+    const y0 = l.y + l.off + th / 2, y1 = r.y + r.off + th / 2; l.off += th; r.off += th;
+    return `<path class="sk-link" data-key="${esc(f.key)}" fill="none" stroke="${opt.color(f.o)}"
+      d="M${xL + nodeW} ${y0.toFixed(1)} C${mid} ${y0.toFixed(1)} ${mid} ${y1.toFixed(1)} ${xR} ${y1.toFixed(1)}"
+      stroke-width="${Math.max(1, th).toFixed(1)}"><title>${esc(label(f.o, 'Other origins'))} → ${esc(label(f.d, 'Other destinations'))}${f.o && f.o === f.d ? ' (stayed within the area)' : ''}: ${fmt(f.v)} ${esc(opt.unit)}</title></path>`;
   }).join('');
 
-  const leftNodes = Lnodes.map(([name, meta]) => {
-    const n = LP.get(name)!;
-    return `<rect class="sk-node" x="${xL0}" y="${n.y.toFixed(1)}" width="${nodeW}" height="${Math.max(1, n.h).toFixed(1)}" rx="2" fill="${colorFn(meta.oPc)}"/>`
-      + `<text class="sk-lab" x="${xL0 - 5}" y="${(n.y + n.h / 2).toFixed(1)}" text-anchor="end" dominant-baseline="middle">${esc(clip(name, 11))}</text>`;
-  }).join('');
-  const rightNodes = Rnodes.map(([name]) => {
-    const n = RP.get(name)!;
-    return `<rect class="sk-node sk-node-dest" x="${xR0}" y="${n.y.toFixed(1)}" width="${nodeW}" height="${Math.max(1, n.h).toFixed(1)}" rx="2"/>`
-      + `<text class="sk-lab" x="${xR1 + 5}" y="${(n.y + n.h / 2).toFixed(1)}" text-anchor="start" dominant-baseline="middle">${esc(clip(name, 11))}</text>`;
+  const nodes = (rows: [string, number][], P: Map<string, N>, left: boolean) => rows.map(([pc, v]) => {
+    const n = P.get(pc)!, x = left ? xL : xR, tx = left ? xL - 8 : xR + nodeW + 8, a = left ? 'end' : 'start';
+    return `<rect x="${x}" y="${n.y.toFixed(1)}" width="${nodeW}" height="${Math.max(1.5, n.h).toFixed(1)}" rx="2" ${left ? `fill="${opt.color(pc)}"` : 'class="sk-node-dest"'}/>
+      <text class="sk-lab" x="${tx}" y="${(n.ly - 2).toFixed(1)}" text-anchor="${a}">${esc(clip(label(pc, 'Other'), 17))}</text>
+      <text class="sk-val" x="${tx}" y="${(n.ly + 11).toFixed(1)}" text-anchor="${a}">${fmtK(v)}</text>`;
   }).join('');
 
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Origin to destination flows" style="overflow:visible">
-    <text class="sk-cap" x="${xL0}" y="9" text-anchor="start">FROM</text>
-    <text class="sk-cap" x="${xR1}" y="9" text-anchor="end">TO</text>
-    <g class="sk-links">${links}</g>
-    ${leftNodes}${rightNodes}
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Where people left from and where they went">
+    <text class="sk-cap" x="${xL + nodeW}" y="10" text-anchor="end">LEFT FROM</text>
+    <text class="sk-cap" x="${xR}" y="10" text-anchor="start">ARRIVED IN</text>
+    <g class="sk-links">${ribbons}</g>${nodes(Ls, LP, true)}${nodes(Rs, RP, false)}
   </svg>`;
 }

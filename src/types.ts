@@ -35,6 +35,7 @@ export interface CountryPayload {
   unit: string;                        // "households" | "individuals"
   hh_to_people: number;                // households → people multiplier (Yemen=6, stock=1)
   people_basis?: 'reported' | 'estimate'; // reported = the source publishes individuals
+  data_to?: string;                    // last date with recorded movement (the last week may be unfinished)
   weeks: Week[];
   perweek: PerWeek[];
   gov: Record<string, GovInfo>;
@@ -72,5 +73,6 @@ export interface AggDist {
   intern: Arc[];                       // district→district within the gov
   internBubble: Record<string, number>; // district self-loop
   inflow: Arc[];                       // external gov → this gov (aggregated)
+  inflowTo: { oPc: string; dPc: string; v: number }[];   // external gov → destination district
   total: number;
 }

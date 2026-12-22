@@ -82,6 +82,7 @@ export function aggDist(c: CountryPayload, idxs: number[], G: string): AggDist {
   const internBubble: Record<string, number> = {};
   const internMap = new Map<string, number>();
   const inflowMap = new Map<string, number>();  // source gov → sum
+  const inflowTo: AggDist['inflowTo'] = [];
   let total = 0;
   const cent = c.dcent || {};
   const gov = c.gov;
@@ -98,6 +99,7 @@ export function aggDist(c: CountryPayload, idxs: number[], G: string): AggDist {
           else internMap.set(f.od + '\u0001' + f.dd, (internMap.get(f.od + '\u0001' + f.dd) || 0) + f.hh);
         } else {
           inflowMap.set(f.og, (inflowMap.get(f.og) || 0) + f.hh);
+          inflowTo.push({ oPc: f.og, dPc: f.dd, v: f.hh });
         }
       }
     }
@@ -120,7 +122,7 @@ export function aggDist(c: CountryPayload, idxs: number[], G: string): AggDist {
     inflow.push({ oPc: og, dPc: G, o: [src.lon, src.lat!], d: [gc.lon, gc.lat!], v });
   }
   inflow.sort((a, b) => b.v - a.v);
-  return { dest, intern, internBubble, inflow, total };
+  return { dest, intern, internBubble, inflow, inflowTo, total };
 }
 
 // ------------------------------- color -------------------------------------
@@ -138,12 +140,18 @@ export function readTokens() {
   const ramp: RGB[] = ['--b1', '--b2', '--b3', '--b4', '--b5', '--b6'].map((v) => hex2rgb(g(v)));
   return {
     ramp,
+    // Fixed hues for the three main origins, then one neutral for every other origin.
+    origins: ['--o1', '--o2', '--o3'].map((v) => hex2rgb(g(v))),
+    originOther: hex2rgb(g('--o-other')),
+    ringExtra: ['--o4', '--o5'].map((v) => hex2rgb(g(v))),
     accent: hex2rgb(g('--accent')),
     accentD: hex2rgb(g('--accent-d')),
     conflict: hex2rgb(g('--conflict')),
     land: hex2rgb(g('--map-land')),
+    landFar: hex2rgb(g('--map-land-far')),
     stroke: hex2rgb(g('--map-stroke')),
     bg: hex2rgb(g('--map-bg')),
+    coast: hex2rgb(g('--map-coast')),
     ink: hex2rgb(g('--ink')),
     ink2: hex2rgb(g('--ink2')),
     mut: hex2rgb(g('--mut')),

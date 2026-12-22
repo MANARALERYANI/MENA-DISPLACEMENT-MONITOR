@@ -6,44 +6,40 @@ import { fmt, fmtK } from './data';
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
-/** Weekly / per-round trend: area + line + markers. The selected period is shaded so it
- *  reads at a glance which weeks the map is showing. */
-export function trendSVG(c: CountryPayload, selected: Set<number>): string {
-  const W = 300, H = 96, pad = { l: 6, r: 6, t: 12, b: 16 };
-  const pts = c.perweek.map((p) => ({ i: p.i, v: p.total }));
-  if (pts.length === 0) return '';
-  const max = Math.max(1, ...pts.map((p) => p.v));
-  const n = pts.length;
-  const x = (i: number) => pad.l + (n === 1 ? (W - pad.l - pad.r) / 2 : (i / (n - 1)) * (W - pad.l - pad.r));
-  const y = (v: number) => pad.t + (1 - v / max) * (H - pad.t - pad.b);
-  const step = n > 1 ? (W - pad.l - pad.r) / (n - 1) : 20;
-
-  const line = pts.map((p, k) => `${k ? 'L' : 'M'}${x(p.i).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
-  const area = `${line} L${x(pts[n - 1].i).toFixed(1)} ${(H - pad.b).toFixed(1)} L${x(pts[0].i).toFixed(1)} ${(H - pad.b).toFixed(1)} Z`;
-
-  const sel = pts.filter((p) => selected.has(p.i));
-  const band = sel.length && sel.length < n
-    ? `<rect class="tr-band" x="${(x(sel[0].i) - step / 2).toFixed(1)}" y="${pad.t - 6}" width="${(x(sel[sel.length - 1].i) - x(sel[0].i) + step).toFixed(1)}" height="${H - pad.b - pad.t + 6}" rx="4"/>`
-    : '';
-  const peak = pts.reduce((a, b) => (b.v > a.v ? b : a));
-
-  const marks = pts.map((p) => {
-    const on = selected.has(p.i);
-    return `<circle cx="${x(p.i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${on ? 2.6 : 1.6}"
-      class="${on ? 'tr-dot on' : 'tr-dot'}"><title>${esc(c.weeks[p.i]?.label ?? '')}: ${fmt(p.v)}</title></circle>`;
+/** Weekly columns under the map. Weeks before the first recorded movement are left out.
+ *  Columns carry data-w; the selected ones are highlighted. `partial` marks a last week
+ *  that had not finished when the data was built, so its short column isn't read as a drop. */
+export function timelineHTML(c: CountryPayload, selected: Set<number>, partial: boolean): string {
+  const first = firstWeek(c);
+  const pts = c.perweek.slice(first);
+  const max = Math.max(1, ...pts.map((p) => p.total));
+  let month = '';
+  return pts.map((p) => {
+    const w = c.weeks[p.i];
+    const m = new Date(w.start + 'T00:00:00').toLocaleDateString('en-GB', { month: 'short' }).slice(0, 3);
+    const tick = m !== month ? m : ''; month = m;
+    const on = selected.has(p.i), peak = p.total === max;
+    const cls = `tl-col${on ? ' on' : ''}${partial && p.i === c.weeks.length - 1 ? ' partial' : ''}`;
+    return `<div class="${cls}" data-w="${p.i}"><div class="tl-plot">${peak ? `<b class="tl-peak">${fmtK(p.total)}</b>` : ''}<i style="height:${p.total > 0 ? Math.max(2, (p.total / max) * 100).toFixed(1) : 0}%"></i></div><span>${tick}</span></div>`;
   }).join('');
+}
+/** Index of the first week with any recorded movement. */
+export function firstWeek(c: CountryPayload): number {
+  return Math.max(0, c.perweek.findIndex((p) => p.total > 0));
+}
 
-  const first = esc(c.weeks[0]?.label?.split('–')[0] ?? '');
-  const last = esc(c.weeks[n - 1]?.label ?? '');
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" preserveAspectRatio="none" role="img" aria-label="Trend">
-    ${band}
-    <path d="${area}" class="tr-area"/>
-    <path d="${line}" class="tr-line"/>
-    ${marks}
-    <text x="${x(peak.i).toFixed(1)}" y="${(y(peak.v) - 4).toFixed(1)}" class="tr-peak" text-anchor="${peak.i > n * 0.7 ? 'end' : peak.i < n * 0.3 ? 'start' : 'middle'}">peak ${fmtK(peak.v)}</text>
-    <text x="${pad.l}" y="${H - 3}" class="tr-axis">${first}</text>
-    <text x="${W - pad.r}" y="${H - 3}" class="tr-axis" text-anchor="end">${last}</text>
-  </svg>`;
+/** "Of every 10 people": ten figures split by how far people went. */
+export function tenPeopleSVG(parts: { v: number; cls: string }[]): string {
+  const total = parts.reduce((s, p) => s + p.v, 0);
+  if (total <= 0) return '';
+  // Largest-remainder rounding, so the figures always add up to ten.
+  const raw = parts.map((p) => (p.v / total) * 10);
+  const n = raw.map(Math.floor);
+  const order = raw.map((r, i) => [r - n[i], i]).sort((a, b) => b[0] - a[0]);
+  for (let k = 0, left = 10 - n.reduce((a, b) => a + b, 0); k < left; k++) n[order[k][1]]++;
+  const cls = parts.flatMap((p, i) => Array(n[i]).fill(p.cls) as string[]);
+  return `<svg class="ten" viewBox="0 0 300 58" width="100%" aria-hidden="true">${cls.map((k, i) =>
+    `<g class="${k}" transform="translate(${i * 30 + 4} 2)"><circle cx="11" cy="7" r="6.5"/><path d="M3 17h16a3 3 0 0 1 3 3v14a2.6 2.6 0 0 1-5 0v18a2.6 2.6 0 0 1-5 0V38h-2v14a2.6 2.6 0 0 1-5 0V34a2.6 2.6 0 0 1-5 0V20a3 3 0 0 1 3-3z"/></g>`).join('')}</svg>`;
 }
 
 /** Ranked list of top areas by value. Rows carry data-pc so main.ts can link hover →
@@ -54,11 +50,11 @@ export function barsHTML(items: { pc: string; name: string; value: number; drill
   const max = Math.max(1, ...top.map((d) => d.value));
   return top.map((d) => {
     const w = Math.max(2, (d.value / max) * 100);
-    const ppl = mult > 1 ? `<span class="br-ppl">${approx}${fmtK(d.value * mult)} ppl</span>` : '';
-    return `<div class="br-row${d.drill ? ' drill' : ''}" data-pc="${esc(d.pc)}" ${d.drill ? 'role="button" tabindex="0"' : ''} title="${esc(d.name)}: ${fmt(d.value)}">
+    const ppl = mult > 1 ? ` · ${approx}${fmtK(d.value * mult)} people` : '';
+    return `<div class="br-row${d.drill ? ' drill' : ''}" data-pc="${esc(d.pc)}" ${d.drill ? 'role="button" tabindex="0"' : ''} title="${esc(d.name)}: ${fmt(d.value)}${ppl}">
       <span class="br-name">${esc(clip(d.name, 18))}</span>
       <span class="br-track"><i style="width:${w.toFixed(1)}%"></i></span>
-      <span class="br-val">${fmtK(d.value)}${ppl}</span>
+      <span class="br-val">${fmtK(d.value)}</span>
     </div>`;
   }).join('');
 }
