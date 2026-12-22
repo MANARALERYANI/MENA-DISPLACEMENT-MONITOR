@@ -914,12 +914,12 @@ function buildLegend() {
   const chip = (c: RGB, t: string) => `<span class="lg-chip"><i style="background:${rgbCss(c)}"></i>${t}</span>`;
   $('legend').innerHTML = `
     <div class="lg-sec">
-      <div class="lg-t">Arrow colour <span>where people left</span></div>
+      <div class="lg-t">Arrow colour <span>where people left · ↻ stayed in area</span></div>
       <div class="lg-chips">${main.map((pc) => chip(originColor(pc), nameOf(pc))).join('')}${[...seen].some((pc) => !main.includes(pc)) ? chip(tokens.originOther, 'Other') : ''}</div>
     </div>
     <div class="lg-sec">
       <div class="lg-t">Arrow width <span>${C.unit}</span></div>
-      <div class="lg-arrows">${samples.map((v) => `<span class="lg-arrow">${legendArrowSVG(arrowWidth(v, maxV, k), undefined, 34)}<b>${fmtK(v)}</b></span>`).join('')}<span class="lg-chip"><span class="lg-turn" aria-hidden="true">↻</span>stayed in area</span></div>
+      <div class="lg-arrows">${samples.map((v) => `<span class="lg-arrow">${legendArrowSVG(arrowWidth(v, maxV, k), undefined, 34)}<b>${fmtK(v)}</b></span>`).join('')}</div>
     </div>
     <div class="lg-sec">
       <div class="lg-t">Area colour <span>arrivals</span></div>
