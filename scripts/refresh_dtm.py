@@ -224,6 +224,7 @@ def build_yemen():
     return {"country":"Yemen","label":"Rapid Displacement Tracking",
             "subtitle":"New internal displacement (weekly RDT) — origin → destination",
             "iso":"YEM","metric_type":"flow","unit":"households","hh_to_people":HH_TO_PEOPLE,"people_basis":"estimate",
+            "data_to":maxd.strftime("%Y-%m-%d"),
             "weeks":weeks,"perweek":perweek,"gov":gov,"geo":{"type":"FeatureCollection","features":gfeats},
             "dcent":dcent,"adm2":adm2,"dbbox":dbbox,"total_all":int(df["hh"].sum())}
 
@@ -317,6 +318,7 @@ def build_escalation():
     return {"country":"Yemen","label":"West Coast Escalation",
             "subtitle":"Displacement from the west-coast escalation (daily) — origin → destination",
             "iso":"YEM","metric_type":"flow","unit":"households","hh_to_people":ratio,"people_basis":basis,
+            "data_to":maxd.strftime("%Y-%m-%d"),
             "weeks":weeks,"perweek":perweek,"gov":gov,"geo":{"type":"FeatureCollection","features":gfeats},
             "dcent":dcent,"adm2":adm2,"dbbox":dbbox,"total_all":int(df["val"].sum())}
 

@@ -42,8 +42,9 @@
   --legend-arrow: #5a6b77;
 
   /* Arrow colours: three main origins + one neutral (checked for colour-blind separation) */
-  --o1: #e8590c; --o2: #4a3aa7; --o3: #008a5e; --o-other: #7d8c97;
+  --o1: #e8590c; --o2: #4a3aa7; --o3: #008a5e; --o4: #2a7fb8; --o5: #b8447c; --o-other: #7d8c97;
 
+  --ring-bg: #fbfaf7;       /* paper behind the circular plot */
   --map-bg: #dcebf3;        /* tile-less map ground */
   --map-land: #f7f9fa;      /* polygons with no data */
   --map-land-far: #e4edf2;  /* surrounding governorates in district view */
@@ -67,8 +68,9 @@
   --float: 0 1px 2px rgba(0, 0, 0, .4), 0 10px 28px rgba(0, 0, 0, .45);
   --glass: rgba(18, 35, 46, .9);
   --legend-arrow: #9db0bc;
-  --o1: #f2701d; --o2: #8f7cf0; --o3: #1a9c84; --o-other: #8fa3b0;
+  --o1: #f2701d; --o2: #8f7cf0; --o3: #1a9c84; --o4: #4c9fd8; --o5: #d9699d; --o-other: #8fa3b0;
 
+  --ring-bg: #0f1f29;
   --map-bg: #0e202b;
   --map-land: #16323f;
   --map-land-far: #112833;
@@ -218,6 +220,30 @@ select {
 #deck, .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
 .overlay { pointer-events: none; }
 .nowebgl { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--ink2); }
+
+/* circular origin → destination plot */
+.circle { position: absolute; inset: 0; z-index: 3; background: var(--ring-bg); }
+.circle svg { display: block; animation: circ-in .45s ease-out; }
+@keyframes circ-in { from { opacity: .25; } }
+.circle-none { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--ink2); }
+.cl { cursor: pointer; transition: opacity .15s; }
+.cl-b { opacity: .5; } .cl-h { stroke: var(--ring-bg); stroke-width: .8; }
+.cl.in .cl-b { opacity: .24; } .cl.in .cl-h { opacity: .72; }
+.circle .focus .cl { opacity: .1; }
+.circle .focus .cl.on { opacity: 1; } .circle .focus .cl.on .cl-b { opacity: .72; } .circle .focus .cl.on .cl-h { opacity: 1; }
+.cn-in { opacity: .38; }
+.cn-lab { font-size: 12.5px; fill: var(--ink2); }
+.cn:hover .cn-lab { fill: var(--ink); font-weight: 700; }
+.cg { font-size: 19px; font-weight: 700; } .cg.far { font-size: 13px; fill: var(--ink2); }
+.cg.open { cursor: pointer; } .cg.open:hover { text-decoration: underline; }
+.is-circle .maptools { display: none; }
+.is-circle .weekbadge { top: 62px; left: 12px; transform: none; text-align: left; padding: 6px 13px 7px; }
+.is-circle .weekbadge b { font-size: 19px; }
+.is-circle .legend { flex-direction: column; gap: 6px; }
+.is-circle .lg-sec + .lg-sec { padding-left: 0; border-left: 0; }
+.is-circle .showbox { flex-direction: column; align-items: flex-start; gap: 5px; padding: 8px 6px 6px 8px; }
+.is-circle .showbox .ctl-lab { padding-left: 4px; }
+.lg-wide { width: 150px; } .lg-read svg { display: block; } .lg-txt { font-size: 12px; line-height: 1.5; }
 
 /* floating map controls share one look */
 .mapbox {

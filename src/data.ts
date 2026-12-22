@@ -143,6 +143,7 @@ export function readTokens() {
     // Fixed hues for the three main origins, then one neutral for every other origin.
     origins: ['--o1', '--o2', '--o3'].map((v) => hex2rgb(g(v))),
     originOther: hex2rgb(g('--o-other')),
+    ringExtra: ['--o4', '--o5'].map((v) => hex2rgb(g(v))),
     accent: hex2rgb(g('--accent')),
     accentD: hex2rgb(g('--accent-d')),
     conflict: hex2rgb(g('--conflict')),

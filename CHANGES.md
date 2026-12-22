@@ -1,3 +1,17 @@
+# v1.3: the circle, and data to mid-December (2026-12-22)
+
+- **New opening view: a circular origin → destination plot.** Districts sit around a ring,
+  grouped by governorate. Each arrow starts wide on the solid part of the ring, where people
+  left, narrows, and ends in a pointed head at the pale part, where they arrived. It opens
+  with the 25 largest routes; Top 50 and All show the rest. Hover a route or place to isolate
+  it, click a governorate name to open it. The map is one click away under **View**.
+- On phones and small windows the circle shows governorates only, so it stays readable.
+- **Data:** West Coast Escalation to 15 December (IOM dataset of 16 December) and Rapid
+  Displacement Tracking to 19 December 2026.
+- The app now opens on the whole recorded period instead of the last four weeks, and dates
+  shown are those that have data.
+- The source note says the figures count recorded displacements, not people currently displaced.
+
 # v1.2: easier to read, week-by-week playback (2026-12-22)
 
 - **Headline panel.** People displaced in large type, then "of every 10 people": how many

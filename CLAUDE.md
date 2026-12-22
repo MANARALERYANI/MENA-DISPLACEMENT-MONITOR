@@ -8,6 +8,7 @@ deck.gl (no map tiles, no CDN, no chart library). Two datasets, switched in the 
 ## File map
 - `index.html` — page skeleton; `src/main.ts` — state, camera, layers, panels, timeline.
 - `src/arrows.ts` — arrows, loops and place names on a 2D canvas over the map.
+- `src/circle.ts` — the opening view: circular origin → destination plot (plain SVG, no deck.gl).
 - `src/charts.ts` (timeline, ten-people figure, arrivals list), `src/sankey.ts`, `src/data.ts`
   (loading, aggregation, colour tokens), `src/styles.css` (all colours at the top).
 - `data/data.json` — `{ generated, countries:{<label>:<payload>}, pending, default, shared }`.
@@ -39,6 +40,10 @@ of their districts, so gov and district borders always coincide. Don't simplify
 features one by one — that is what made borders misalign.
 
 ## How the app renders (src/main.ts)
+- `state.view` = `circle` (default) or `map`. The circle is drawn over the map by `drawCircle()`; use
+  `showCircle()` before touching map-only behaviour. Places on the ring come from `planCircle()`, computed
+  over the whole dataset so they keep their position; under 520px it groups by governorate only.
+- `data_to` (per dataset) is the last date with data; it marks the last week as unfinished.
 - `state.period` = 0 (all) or last N weeks; `state.week` = one week picked on the timeline,
   which overrides the period. Always go through `shownWeeks()`.
 - `render()` → `buildGov`/`buildDist` (arrow scene) → `mapLayers()` → `updatePanels()` →

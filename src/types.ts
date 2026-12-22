@@ -35,6 +35,7 @@ export interface CountryPayload {
   unit: string;                        // "households" | "individuals"
   hh_to_people: number;                // households → people multiplier (Yemen=6, stock=1)
   people_basis?: 'reported' | 'estimate'; // reported = the source publishes individuals
+  data_to?: string;                    // last date with recorded movement (the last week may be unfinished)
   weeks: Week[];
   perweek: PerWeek[];
   gov: Record<string, GovInfo>;

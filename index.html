@@ -24,6 +24,12 @@
           <select id="countrySel" aria-label="Dataset"></select>
         </label>
         <div class="ctl">
+          <span class="ctl-lab">View</span>
+          <div class="seg" id="viewSeg" role="group" aria-label="View">
+            <button data-v="circle">Circle</button><button data-v="map">Map</button>
+          </div>
+        </div>
+        <div class="ctl">
           <span class="ctl-lab"><span id="periodLab">Period</span> <span class="ctl-range" id="periodRange"></span></span>
           <div class="seg" id="periodSeg" role="group" aria-label="Time period"></div>
         </div>
@@ -40,6 +46,7 @@
         <div id="map" class="map">
           <canvas id="deck"></canvas>
           <canvas id="overlay" class="overlay" aria-hidden="true"></canvas>
+          <div id="circle" class="circle" hidden></div>
 
           <!-- top-left: where am I -->
           <nav class="mapbox crumbbox" aria-label="Map level">
@@ -105,7 +112,7 @@
       <aside class="rail" id="rail" aria-label="Summary">
         <section class="hero" id="hero" aria-label="Key figures"></section>
         <section class="facts" id="facts" aria-label="Main origin and destination"></section>
-        <section class="card">
+        <section class="card" id="flowCard">
           <div class="card-hd"><h2 id="flowTitle">Where people went</h2><span class="card-sub" id="flowSub"></span></div>
           <div id="flows" class="flows"></div>
         </section>
