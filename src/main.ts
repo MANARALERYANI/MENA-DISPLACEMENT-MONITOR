@@ -832,7 +832,8 @@ function rangeText() {
   const a = C.weeks[state.week == null && idxs.length > 1 ? Math.max(idxs[0], firstWeek(C)) : idxs[0]], z = C.weeks[idxs[idxs.length - 1]];
   if (!a || !z) return '';
   const end = C.data_to && C.data_to < z.end ? C.data_to : z.end;
-  return `${dayMon(a.start)} – ${dayMon(end)} ${end.slice(0, 4)}`;
+  const from = a.start.slice(0, 4) !== end.slice(0, 4) ? ` ${a.start.slice(0, 4)}` : '';   // name both years when they differ
+  return `${dayMon(a.start)}${from} – ${dayMon(end)} ${end.slice(0, 4)}`;
 }
 
 // -------------------------------------------------------------- timeline ---
@@ -966,14 +967,14 @@ function updateChrome() {
 function updateRefreshPill() {
   const pill = $('refreshPill');
   const built = new Date(DATA.generated + 'T00:00:00');
-  const latest = C.weeks[C.weeks.length - 1]?.end;
+  const latest = C.data_to ?? C.weeks[C.weeks.length - 1]?.end;   // last record, not the end of its week
   const days = Math.floor((Date.now() - built.getTime()) / 86400000);
   const d = (s?: string) => s ? new Date(s + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
   const stale = days > 8 ? 'stale' : days > 3 ? 'aging' : 'fresh';
   const ago = days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
   pill.className = 'refresh ' + stale;
   pill.innerHTML = `<span class="rdot"></span> Updated ${d(DATA.generated)}`;
-  pill.title = `Data built ${d(DATA.generated)} (${ago}); latest period ends ${d(latest)}`;
+  pill.title = `Data built ${d(DATA.generated)} (${ago}); latest record ${d(latest)}`;
 }
 
 function buildPeriod(flow: boolean) {

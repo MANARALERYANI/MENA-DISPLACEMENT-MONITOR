@@ -24,22 +24,59 @@ or commit it. See ../.gitignore.
 """
 import os, sys, json, re, glob, unicodedata, warnings, datetime as dt
 warnings.filterwarnings("ignore")
+# UTF-8 console output, so the ✓/— characters never crash on a cp1252 Windows console.
+try: sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception: pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DATA_DIR = os.path.join(ROOT, "data")
 OUT = os.path.join(DATA_DIR, "data.json")
 HH_TO_PEOPLE = 6
-YEAR = 2026                      # 2026-only scope
+START_YEAR = 2026                # the timeline starts on 1 January of this year and has no end
 
-def find_yemen_rdt():
-    """Newest RDT workbook dropped in scripts/. To refresh Yemen: download the latest
-    'Rapid Displacement Tracking (RDT) Dataset ... District Level.xlsx' from
-    dtm.iom.int/datasets (Yemen), drop it here, and re-run — newest file wins (by mtime)."""
-    cands = set(glob.glob(os.path.join(HERE, "*Rapid Displacement Tracking*.xlsx")))
-    cands |= set(glob.glob(os.path.join(HERE, "*RDT*.xlsx")))
-    cands = [p for p in cands if not os.path.basename(p).startswith("~$")]  # skip Excel locks
-    return max(cands, key=os.path.getmtime) if cands else None
+def workbooks(*patterns):
+    """Workbooks in scripts/ matching any pattern, newest first (by modified time)."""
+    cands = {p for pat in patterns for p in glob.glob(os.path.join(HERE, pat))}
+    return sorted((p for p in cands if not os.path.basename(p).startswith("~$")),   # skip Excel locks
+                  key=os.path.getmtime, reverse=True)
+
+# To refresh, download the latest workbook of each kind from dtm.iom.int/datasets (Yemen),
+# drop it in scripts/ and re-run. Keep each year's last workbook: see load_timeline().
+RDT_FILES = ("*Rapid Displacement Tracking*.xlsx", "*RDT*.xlsx")
+# DTM has renamed this product: "...Escalation in the West Coast" → "...in Western Yemen"
+# → "Emergency Displacement Tracker".
+ESC_FILES = ("*Escalation*.xlsx", "*Emergency*Displacement*Tracker*.xlsx", "*Western Yemen*.xlsx")
+
+def load_timeline(files, read):
+    """Records from 1 January START_YEAR to today. `read(path)` returns a frame with a `dt` column.
+    The newest workbook is used alone while it is still in START_YEAR. The RDT workbook holds one
+    calendar year, so later on each finished year comes from the newest workbook that covers it
+    (at least half the records of the fullest one, so a few stray dates don't count as cover)."""
+    import pandas as pd
+    today = pd.Timestamp("today").normalize()
+    def get(p):
+        d = read(p)
+        return d[(d["dt"] >= f"{START_YEAR}-01-01") & (d["dt"] < today + pd.Timedelta(days=1))].copy()
+    newest = get(files[0])
+    print("  · newest file:", os.path.basename(files[0]))
+    if newest.empty: raise SystemExit(f"  ! {os.path.basename(files[0])}: no records since {START_YEAR}")
+    last = int(newest["dt"].dt.year.max())
+    if last == START_YEAR: return newest
+    frames = [(files[0], newest)]
+    for p in files[1:]:
+        try: frames.append((p, get(p)))
+        except (Exception, SystemExit) as e: print(f"  ! skipped {os.path.basename(p)}: {str(e).strip()[:120]}")
+    parts = []
+    for y in range(START_YEAR, last):
+        have = [(p, d[d["dt"].dt.year == y]) for p, d in frames]
+        most = max(len(d) for _, d in have)
+        if not most: raise SystemExit(f"  ! no workbook in scripts/ covers {y}; put that year's last one back")
+        p, d = next((p, d) for p, d in have if len(d) >= most / 2)
+        print(f"  · {y}: {len(d):,} records to {d['dt'].max():%d %b} from {os.path.basename(p)}")
+        parts.append(d)
+    parts.append(newest[newest["dt"].dt.year == last])
+    return pd.concat(parts, ignore_index=True)
 
 # SCOPE (decided 2026-09-22): Yemen only.
 #   Verified against the DTM IDP API (dtmapi.iom.int/v3/displacement/admin{0,1,2}):
@@ -88,6 +125,24 @@ def _gb(iso3, lvl):
     return g.copy()
 
 MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+
+def week_grid(maxd):
+    """Sunday–Saturday weeks (IOM's RDT weeks) from 1 January START_YEAR to the week holding `maxd`.
+    The first is cut to start on 1 January, so no day is left out. Labels carry the year once the
+    data runs past START_YEAR."""
+    import pandas as pd
+    jan1 = pd.Timestamp(f"{START_YEAR}-01-01")
+    cur = jan1 - pd.Timedelta(days=(jan1.dayofweek + 1) % 7)   # the Sunday on or before 1 January
+    years = maxd.year > START_YEAR
+    weeks = []
+    while cur <= maxd:
+        s, e = max(cur, jan1), cur + pd.Timedelta(days=6)
+        sy = f" {s.year}" if years and s.year != e.year else ""
+        ey = f" {e.year}" if years else ""
+        weeks.append({"start": s.strftime("%Y-%m-%d"), "end": e.strftime("%Y-%m-%d"),
+            "label": f"{s.day} {MON[s.month-1]}{sy}–{e.day} {MON[e.month-1]}{ey}", "i": len(weeks)})
+        cur += pd.Timedelta(days=7)
+    return weeks
 
 # ---- Yemen geography: one aligned ADM2/ADM1 coverage -----------------------
 # geoBoundaries ADM1 and ADM2 are separate products; simplifying each polygon on its
@@ -167,15 +222,15 @@ def build_yemen_geo(gov, dnames, key, drillable):
 def build_yemen():
     import pandas as pd, geopandas as gpd
     from shapely.geometry import mapping, shape
-    xlsx = find_yemen_rdt()
-    if not xlsx:
+    files = workbooks(*RDT_FILES)
+    if not files:
         print(f"  ! No Yemen RDT .xlsx in {HERE} — download the latest from dtm.iom.int/datasets"); return None
-    print("  · using RDT file:", os.path.basename(xlsx))
-    df = pd.read_excel(xlsx, sheet_name="IDPs").rename(columns={"Total Number Of Households":"hh"})
-    df["hh"] = pd.to_numeric(df["hh"], errors="coerce").fillna(0)
-    df["dt"] = pd.to_datetime(df["Date of Event"], errors="coerce")
-    # 2026-only; upper bound follows the data (so a newer workbook just extends the weeks).
-    df = df[(df["dt"] >= f"{YEAR}-01-01") & (df["dt"] <= f"{YEAR}-12-31")].dropna(subset=["dt"]).copy()
+    def read(p):
+        d = pd.read_excel(p, sheet_name="IDPs").rename(columns={"Total Number Of Households":"hh"})
+        d["hh"] = pd.to_numeric(d["hh"], errors="coerce").fillna(0)
+        d["dt"] = pd.to_datetime(d["Date of Event"], errors="coerce")
+        return d
+    df = load_timeline(files, read)
     df["ogp"],df["dgp"]=df["Gov_Coming_Pcode"],df["Gov_Pcode"]
     df["odp"],df["ddp"]=df["Dis_Coming_Pcode"],df["Dis_Pcode"]
     syn={"aden":"adan","alhodeidah":"alhudaydah","hadramawt":"hadhramaut","taiz":"taizz","lahj":"lahij",
@@ -188,17 +243,8 @@ def build_yemen():
     g1=_gb("YEM","ADM1"); gk={key(r.shapeName):r for r in g1.itertuples()}
     gov={pc:{"name":gnames[pc],"lat":round(gk[key(gnames[pc])].lat,4) if key(gnames[pc]) in gk else None,
              "lon":round(gk[key(gnames[pc])].lon,4) if key(gnames[pc]) in gk else None} for pc in gnames}
-    # weeks — RDT weekly grid anchored at YEAR-01-04, generated FORWARD to the newest
-    # event date (capped at today), so a fresher workbook automatically adds weeks.
-    start0=pd.Timestamp(f"{YEAR}-01-04")
-    maxd=min(df["dt"].max(), pd.Timestamp("today").normalize())
-    df=df[df["dt"]<=maxd].copy()
-    weeks=[]; i=0; cur=start0
-    while cur<=maxd:
-        e=cur+pd.Timedelta(days=6)
-        weeks.append({"start":cur.strftime("%Y-%m-%d"),"end":e.strftime("%Y-%m-%d"),
-            "label":f"{cur.day} {MON[cur.month-1]}–{e.day} {MON[e.month-1]}","i":i})
-        cur+=pd.Timedelta(days=7); i+=1
+    maxd=df["dt"].max().normalize()
+    weeks=week_grid(maxd)
     print(f"  · weeks: {len(weeks)} (through {weeks[-1]['end'] if weeks else 'n/a'})")
     def wi(d):
         for w in weeks:
@@ -229,12 +275,20 @@ def build_yemen():
             "dcent":dcent,"adm2":adm2,"dbbox":dbbox,"total_all":int(df["hh"].sum())}
 
 # ================== YEMEN — West Coast Escalation (flow, daily) =============
-def find_escalation():
-    """Newest 'Displacement Caused by Escalation in the West Coast' workbook in scripts/.
-    Download the latest from dtm.iom.int/datasets (Yemen) and drop it here; newest wins."""
-    cands = set(glob.glob(os.path.join(HERE, "*Escalation*.xlsx")))
-    cands = [p for p in cands if not os.path.basename(p).startswith("~$")]
-    return max(cands, key=os.path.getmtime) if cands else None
+ESC_COLS = ["Displacement Date","Governorate_Pcode","Governorate","District_Pcode","District",
+            "Origin Governorate_Pcode","Origin Governorate","Origin District_Pcode","Origin District",
+            "HH Displaced"]
+def read_escalation(xlsx):
+    """The record-level sheet, found by its columns: IOM varies the sheet name ("compilation",
+    "Dataset") and the headers ("Governorate*", "Governorate*2"), so "*" markers are dropped."""
+    import pandas as pd
+    norm = lambda c: re.sub(r"\s*\*\d*\s*$", "", str(c)).strip()
+    for sh, d in pd.read_excel(xlsx, sheet_name=None).items():
+        d = d.rename(columns=norm)
+        if all(c in d.columns for c in ESC_COLS):
+            d["dt"] = pd.to_datetime(d["Displacement Date"], errors="coerce")
+            return d
+    raise SystemExit(f"  ! {os.path.basename(xlsx)}: no sheet has the columns {ESC_COLS}")
 
 def build_escalation():
     """Daily west-coast escalation displacement → same flow payload as the RDT, but valued
@@ -242,32 +296,24 @@ def build_escalation():
     Reuses the RDT geo/week/aggregation logic verbatim, keyed to this file's columns."""
     import pandas as pd, geopandas as gpd
     from shapely.geometry import mapping, shape
-    xlsx = find_escalation()
-    if not xlsx:
+    files = workbooks(*ESC_FILES)
+    if not files:
         print("  · no escalation workbook in scripts/ — skipping"); return None
-    print("  · escalation file:", os.path.basename(xlsx))
-    # IOM varies the layout between issues (sheet "compilation" vs "Dataset"; headers like
-    # "Governorate*", "Governorate*2", "District"), so find the sheet by its columns and
-    # normalise headers by dropping the "*" / "*2" markers.
-    REQ = ["Displacement Date","Governorate_Pcode","Governorate","District_Pcode","District",
-           "Origin Governorate_Pcode","Origin Governorate","Origin District_Pcode","Origin District",
-           "HH Displaced"]
-    norm = lambda c: re.sub(r"\s*\*\d*\s*$", "", str(c)).strip()
-    df = None
-    for sh, d in pd.read_excel(xlsx, sheet_name=None).items():
-        d = d.rename(columns=norm)
-        if all(c in d.columns for c in REQ): df = d; print(f"  · sheet: {sh}"); break
-    if df is None:
-        raise SystemExit(f"  ! {os.path.basename(xlsx)}: no sheet has the columns {REQ}")
+    df = load_timeline(files, read_escalation)
     # Households (consistent with the RDT dataset). This file also reports individuals;
     # the app shows people via hh_to_people = IOM's individuals ÷ households, labelled as
     # reported (IOM itself derives individuals from households × an average HH size).
     df["val"] = pd.to_numeric(df["HH Displaced"], errors="coerce").fillna(0)
     df["ind"] = pd.to_numeric(df.get("Individuals Displaced"), errors="coerce")
-    df["dt"] = pd.to_datetime(df["Displacement Date"], errors="coerce")
-    df = df[(df["dt"] >= f"{YEAR}-01-01") & (df["dt"] <= f"{YEAR}-12-31")].dropna(subset=["dt"]).copy()
     df["dgp"],df["ddp"] = df["Governorate_Pcode"], df["District_Pcode"]
     df["ogp"],df["odp"] = df["Origin Governorate_Pcode"], df["Origin District_Pcode"]
+    # A few records name the origin district but leave its pcode blank: take the pcode other records
+    # give for that district, or the district view would drop them.
+    known = df.dropna(subset=["odp"]).drop_duplicates(["ogp","Origin District"]).set_index(["ogp","Origin District"])["odp"]
+    blank = df["odp"].isna()
+    df.loc[blank,"odp"] = [known.get(k) for k in zip(df.loc[blank,"ogp"], df.loc[blank,"Origin District"])]
+    if df["odp"].isna().any():
+        print(f"  ! {int(df.loc[df['odp'].isna(),'val'].sum())} households have no origin district pcode; missing from the district view")
     syn={"aden":"adan","alhodeidah":"alhudaydah","hadramawt":"hadhramaut","taiz":"taizz","lahj":"lahij",
          "almaharah":"almahrah","sanaacity":"sana","sanaa":"sana","adali":"addali","marib":"marib",
          "amanatalaseymah":"sana","amanatalasimah":"sana"}
@@ -279,14 +325,8 @@ def build_escalation():
     g1=_gb("YEM","ADM1"); gk={key(r.shapeName):r for r in g1.itertuples()}
     gov={pc:{"name":gnames[pc],"lat":round(gk[key(gnames[pc])].lat,4) if key(gnames[pc]) in gk else None,
              "lon":round(gk[key(gnames[pc])].lon,4) if key(gnames[pc]) in gk else None} for pc in gnames}
-    start0=pd.Timestamp(f"{YEAR}-01-04"); maxd=min(df["dt"].max(), pd.Timestamp("today").normalize())
-    df=df[df["dt"]<=maxd].copy()
-    weeks=[]; i=0; cur=start0
-    while cur<=maxd:
-        e=cur+pd.Timedelta(days=6)
-        weeks.append({"start":cur.strftime("%Y-%m-%d"),"end":e.strftime("%Y-%m-%d"),
-            "label":f"{cur.day} {MON[cur.month-1]}–{e.day} {MON[e.month-1]}","i":i})
-        cur+=pd.Timedelta(days=7); i+=1
+    maxd=df["dt"].max().normalize()
+    weeks=week_grid(maxd)
     print(f"  · escalation weeks: {len(weeks)} (through {weeks[-1]['end'] if weeks else 'n/a'})")
     def wi(d):
         for w in weeks:

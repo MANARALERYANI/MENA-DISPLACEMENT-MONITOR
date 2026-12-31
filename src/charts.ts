@@ -17,7 +17,8 @@ export function timelineHTML(c: CountryPayload, selected: Set<number>, partial: 
   return pts.map((p) => {
     const w = c.weeks[p.i];
     const m = new Date(w.start + 'T00:00:00').toLocaleDateString('en-GB', { month: 'short' }).slice(0, 3);
-    const tick = m !== month ? m : ''; month = m;
+    const newYear = m === 'Jan' && p.i > 0 && month && month !== m;   // mark where the next year starts
+    const tick = m === month ? '' : newYear ? w.start.slice(0, 4) : m; month = m;
     const on = selected.has(p.i), peak = p.total === max;
     const cls = `tl-col${on ? ' on' : ''}${partial && p.i === c.weeks.length - 1 ? ' partial' : ''}`;
     return `<div class="${cls}" data-w="${p.i}"><div class="tl-plot">${peak ? `<b class="tl-peak">${fmtK(p.total)}</b>` : ''}<i style="height:${p.total > 0 ? Math.max(2, (p.total / max) * 100).toFixed(1) : 0}%"></i></div><span>${tick}</span></div>`;
